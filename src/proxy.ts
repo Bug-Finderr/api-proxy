@@ -1,25 +1,15 @@
-// Hot path: MUST NOT import Hono or any admin code.
-
-import { authorize, identify } from "./auth";
+// Hot path: must not import Hono or admin code.
+import { authorize, reject } from "./auth";
+import type { Env } from "./env";
+import { fetchUpstream, identify, toUpstream } from "./providers";
 import { touchLastUsed } from "./tokens";
-import { coarse, type Env } from "./types";
-import {
-  egressStub,
-  isGeoBlock,
-  realKeyFor,
-  rewriteToUpstream,
-  swapAuth,
-} from "./upstreams";
 
-const errorResponse = (status: number, error: string) =>
-  Response.json({ error }, { status });
+// Browser uploads to Gemini break unless these response headers are exposed.
+const EXPOSE_HEADERS = "x-goog-upload-url, x-goog-upload-status, x-goog-upload-chunk-granularity";
 
-// The browser Gemini resumable-upload flow breaks unless these response headers are exposed.
-const EXPOSE_HEADERS =
-  "x-goog-upload-url, x-goog-upload-status, x-goog-upload-chunk-granularity";
-
-/** Reflective CORS supports browser SDKs; provider credentials stay upstream-only. */
-function withCors(res: Response, req: Request): Response {
+export async function handleProxy(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const res = req.method === "OPTIONS" ? preflight(req) : await forward(req, env, ctx);
+  // Reflective CORS serves browser SDKs; provider keys never leave the Worker.
   const origin = req.headers.get("origin");
   if (origin) {
     res.headers.set("access-control-allow-origin", origin);
@@ -29,77 +19,35 @@ function withCors(res: Response, req: Request): Response {
   return res;
 }
 
-/** Preflight omits credential headers; answer before auth or upstream work. */
-function corsPreflight(req: Request): Response {
-  const res = new Response(null, { status: 204 });
-  res.headers.set(
-    "access-control-allow-methods",
-    "GET, POST, PUT, DELETE, OPTIONS",
-  );
-  res.headers.set(
-    "access-control-allow-headers",
-    req.headers.get("access-control-request-headers") || "*",
-  );
-  res.headers.set("access-control-max-age", "86400");
-  return withCors(res, req);
-}
+// Preflight carries no credentials, so it is answered before any auth or upstream work.
+const preflight = (req: Request) =>
+  new Response(null, {
+    status: 204,
+    headers: {
+      "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+      "access-control-allow-headers": req.headers.get("access-control-request-headers") || "*",
+      "access-control-max-age": "86400",
+    },
+  });
 
-export async function handleProxy(
-  req: Request,
-  env: Env,
-  ctx: ExecutionContext,
-): Promise<Response> {
-  if (req.method === "OPTIONS") return corsPreflight(req);
-  return withCors(await proxyRequest(req, env, ctx), req);
-}
-
-async function proxyRequest(
-  req: Request,
-  env: Env,
-  ctx: ExecutionContext,
-): Promise<Response> {
+async function forward(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
-  const id = identify(req, url);
-  if (!id) return errorResponse(401, "missing token");
-  const { provider } = id;
+  const route = identify(req, url);
+  if (!route) return reject(401, "missing token");
+  const auth = await authorize(env, route);
+  if (auth instanceof Response) return auth;
 
-  const auth = await authorize(env, id.token, provider);
-  if ("status" in auth) {
-    const res = errorResponse(auth.status, auth.message);
-    if (auth.status === 429) res.headers.set("retry-after", "60");
-    return res;
-  }
-
-  const realKey = realKeyFor(provider, env);
-  rewriteToUpstream(url, provider, env);
   const headers = new Headers(req.headers);
-  // swapAuth strips ?key= before the proxy token can reach upstream logs.
-  swapAuth(headers, url, provider, realKey);
-  const target = url.toString();
-  const hasBody = req.method !== "GET" && req.method !== "HEAD";
-
-  let upstream: Response;
+  toUpstream(url, headers, route, auth.key, env);
+  // OpenAI bodies are buffered so a geo-403 can be replayed through the egress DO.
+  const body = route.provider === "openai" && req.body ? await req.arrayBuffer() : req.body;
+  let res: Response;
   try {
-    if (coarse(provider) === "openai") {
-      // Buffer the body so a geo-403 can be re-issued through the egress DO.
-      const body = hasBody ? await req.arrayBuffer() : undefined;
-      const replay = () =>
-        new Request(target, { method: req.method, headers, body });
-      upstream = await fetch(replay());
-      if (await isGeoBlock(upstream)) {
-        console.warn("openai geo-403; retrying via the US egress DO");
-        upstream = await egressStub(env).fetch(replay());
-      }
-    } else {
-      upstream = await fetch(
-        new Request(target, { method: req.method, headers, body: req.body }),
-      );
-    }
+    res = await fetchUpstream(env, route.provider, () => new Request(url, { method: req.method, headers, body }));
   } catch (err) {
     console.error("upstream fetch failed", err);
-    return errorResponse(502, "upstream request failed");
+    return reject(502, "upstream request failed");
   }
-
   ctx.waitUntil(touchLastUsed(env.TOKENS, auth.hash));
-  return new Response(upstream.body, upstream);
+  return new Response(res.body, res);
 }

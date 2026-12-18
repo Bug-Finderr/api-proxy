@@ -1,22 +1,16 @@
-import adminApp from "./admin";
+import admin from "./admin";
+import type { Env } from "./env";
 import { handleProxy } from "./proxy";
-import type { Env } from "./types";
 import { handleWsProxy } from "./ws";
 
+export { UsEgress } from "./providers";
 export { TokenWriter } from "./tokens";
-export { UsEgress } from "./upstreams";
 
 export default {
-  async fetch(
-    req: Request,
-    env: Env,
-    ctx: ExecutionContext,
-  ): Promise<Response> {
-    if (req.headers.get("upgrade")?.toLowerCase() === "websocket")
-      return handleWsProxy(req, env, ctx);
-    const url = new URL(req.url);
-    if (url.pathname === "/admin" || url.pathname.startsWith("/admin/"))
-      return adminApp.fetch(req, env, ctx);
+  fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> | Response {
+    if (req.headers.get("upgrade")?.toLowerCase() === "websocket") return handleWsProxy(req, env, ctx);
+    const { pathname } = new URL(req.url);
+    if (pathname === "/admin" || pathname.startsWith("/admin/")) return admin.fetch(req, env, ctx);
     return handleProxy(req, env, ctx);
   },
-};
+} satisfies ExportedHandler<Env>;
