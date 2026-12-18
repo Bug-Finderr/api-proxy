@@ -1,2 +1,10 @@
 # Tests and scripts must never see the real keys in .env.
 env = false
+
+[lint]
+maxWarnings = 0
+
+[fmt]
+printWidth = 120
+sortImports = true
+ignorePatterns = ["_legacy/"]

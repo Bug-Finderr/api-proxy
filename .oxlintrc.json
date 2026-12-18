@@ -1,12 +1,14 @@
 {
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "vitest"],
   "categories": {
     "correctness": "error",
     "suspicious": "warn"
   },
   "rules": {
-    "typescript/no-explicit-any": "error"
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-asserted-nullish-coalescing": "warn",
+    "typescript/no-unsafe-enum-assignment": "warn",
+    "unicorn/no-useless-error-capture-stack-trace": "warn"
   },
   "options": {
     "typeAware": true

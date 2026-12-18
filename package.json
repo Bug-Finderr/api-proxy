@@ -6,12 +6,12 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
-    "lint": "oxlint --deny-warnings --fix",
-    "format": "oxfmt --write",
+    "typecheck": "bun check",
+    "lint": "bun lint --fix",
+    "format": "bun fmt",
     "test": "vitest run",
-    "tidy": "bun run lint && bun run format && bun run typecheck && bun run test",
-    "postinstall": "lefthook install"
+    "tidy": "bun run lint && bun fmt && bun check && bun run test",
+    "postinstall": "if git rev-parse --git-dir; then git config --get core.hooksPath || git config --local core.hooksPath .githooks; fi"
   },
   "dependencies": {
     "hono": "^5.0.3"
@@ -31,23 +31,18 @@
     "@types/ws": "^8.18.2",
     "ai": "^7.1.15",
     "genkit": "^1.45.0",
-    "lefthook": "^2.3.3",
     "openai": "^7.79.0",
-    "oxfmt": "^0.83.0",
-    "oxlint": "^1.98.0",
-    "oxlint-tsgolint": "^7.1.2000",
-    "typescript": "^7.1.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.176.0",
     "ws": "^8.23.4"
   },
   "engines": {
+    "bun": ">=1.5.0",
     "node": ">=26"
   },
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "trustedDependencies": [
     "esbuild",
-    "lefthook",
     "workerd"
   ]
 }

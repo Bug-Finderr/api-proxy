@@ -56,8 +56,8 @@ const page = (body: unknown) =>
         <meta name="htmx-config" content='{"allowEval":false}' />
         <title>api-proxy admin</title>
         <style>
-        ${raw(STYLE)}
-      </style>
+          ${raw(STYLE)}
+        </style>
         <script src="${HTMX}" integrity="${HTMX_SRI}" crossorigin="anonymous"></script>
         <script src="/admin/app.js"></script>
       </head>
