@@ -116,7 +116,7 @@ export async function startWorker(upstream: string, token: string) {
   const seeded = await fetch(`${url}/admin/api/tokens`, {
     method: "POST",
     headers: { cookie },
-    body: new URLSearchParams([["label", "clients"], ["token", token], ...providers]),
+    body: new URLSearchParams([["label", "sdk-compat"], ["token", token], ...providers]),
   });
   if (!seeded.ok) throw new Error(`seeding the token failed: ${seeded.status}`);
   return { url, dispose: () => worker.dispose() };

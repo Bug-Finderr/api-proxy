@@ -6,11 +6,14 @@ import sys
 URL, TOKEN = os.environ["PROXY_URL"], os.environ["PROXY_TOKEN"]
 
 
-def openai_sdk(prompt):
+def instructor_sdk(prompt):
+    import instructor
     from openai import OpenAI
 
-    reply = OpenAI(base_url=f"{URL}/v1", api_key=TOKEN, max_retries=0).chat.completions.create(
-        model="gpt-x", messages=[{"role": "user", "content": prompt}]
+    client = instructor.from_openai(OpenAI(base_url=f"{URL}/v1", api_key=TOKEN, max_retries=0))
+    # No response model: the mock's plain-text reply comes back as the raw completion.
+    reply = client.chat.completions.create(
+        model="gpt-x", response_model=None, messages=[{"role": "user", "content": prompt}]
     )
     return reply.choices[0].message.content
 
@@ -68,7 +71,7 @@ def llama_gemini(prompt):
 
 
 CASES = {
-    "openai": openai_sdk,
+    "instructor": instructor_sdk,
     "litellm": litellm_sdk,
     "litellm to OpenRouter": lambda p: litellm_sdk(p, model="openrouter/m", base="/api/v1"),
     "pydantic-ai": pydantic_ai,

@@ -23,7 +23,7 @@ import { startUpstream, startWorker } from "./mock.ts";
 // No client may fall back to a real key from the environment.
 for (const name of Object.keys(process.env)) if (name.endsWith("_API_KEY")) delete process.env[name];
 
-const TOKEN = "tk-clients-test";
+const TOKEN = "tk-sdk-compat-test";
 let upstream: Awaited<ReturnType<typeof startUpstream>>;
 let worker: Awaited<ReturnType<typeof startWorker>>;
 
@@ -56,9 +56,9 @@ const messages = (path: string) => async (url: string, ask: string) => {
 
 const python = `.venv/${process.platform === "win32" ? "Scripts/python.exe" : "bin/python"}`;
 const py = (name: string) => async (url: string, ask: string) => {
-  if (!existsSync(python)) throw new Error("no .venv: uv venv && uv pip install -r test/clients/requirements.txt");
+  if (!existsSync(python)) throw new Error("no .venv: uv venv && uv pip install -r test/sdk-compat/requirements.txt");
   const env = { ...process.env, PROXY_URL: url, PROXY_TOKEN: TOKEN };
-  const { stdout } = await promisify(execFile)(python, ["test/clients/clients.py", name, ask], { env });
+  const { stdout } = await promisify(execFile)(python, ["test/sdk-compat/clients.py", name, ask], { env });
   return stdout.trim().split("\n").at(-1);
 };
 
@@ -195,7 +195,7 @@ const CASES: {
       return (await ai.generate({ model: googleAI.model("gemini-2.5-flash"), prompt: ask })).text;
     },
   },
-  { name: "python openai", path: "/v1/chat/completions", key: OPENAI, run: py("openai") },
+  { name: "python instructor", path: "/v1/chat/completions", key: OPENAI, run: py("instructor") },
   { name: "python litellm", path: "/v1/chat/completions", key: OPENAI, run: py("litellm") },
   {
     name: "python litellm to OpenRouter",

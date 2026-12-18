@@ -24,7 +24,7 @@ jobs:
           version: 0.14.0
           python-version: "3.14"
       - run: bun ci
-      - run: uv venv && uv pip install -r test/clients/requirements.txt
+      - run: uv venv && uv pip install -r test/sdk-compat/requirements.txt
       - run: bun run typecheck
       - run: bunx oxlint --deny-warnings
       - run: bunx oxfmt --check

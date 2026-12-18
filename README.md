@@ -22,7 +22,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="https://<worker>/api/v1", api_key="<proxy-token>")
 client.chat.completions.create(
-    model="openai/gpt-5.6-luna", messages=[{"role": "user", "content": "Hello"}])
+    model="openai/gpt-6-luna", messages=[{"role": "user", "content": "Hello"}])
 ```
 
 Browsers can call the proxy directly (CORS is on). Provider-specific browser opt-ins still apply, such as Anthropic's `dangerouslyAllowBrowser`.
@@ -63,8 +63,8 @@ KV stores token hashes and metadata, never usable tokens. Don't host the Worker 
 ## Develop
 
 ```bash
-uv venv && uv pip install -r test/clients/requirements.txt   # Python client tests
-bun run test    # workerd unit tests + real client libraries against a mock upstream
+uv venv && uv pip install -r test/sdk-compat/requirements.txt   # Python client tests
+bun run test    # workerd unit tests + every supported SDK in test/sdk-compat/
 bun run tidy    # lint, format, typecheck, test
 ```
 

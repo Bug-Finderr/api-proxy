@@ -1,6 +1,6 @@
 # Architecture
 
-`api-proxy` is one Cloudflare Worker in front of OpenAI, Anthropic, Google Gemini and OpenRouter. It serves HTTP, WebSocket upgrades and the admin dashboard. [decisions.md](decisions.md) keeps the evidence and reasons behind the choices below.
+`api-proxy` is one Cloudflare Worker in front of OpenAI, Anthropic, Google Gemini and OpenRouter. It serves HTTP, WebSocket upgrades and the admin dashboard. [learnings/](learnings/) keeps the evidence and reasons behind the choices below.
 
 ## Invariants
 
@@ -75,6 +75,6 @@ The dashboard creates, lists, edits, disables and deletes tokens, and offers onl
 `bun run test` runs two vitest projects:
 
 - `worker` runs the proxy inside workerd with `wrangler.toml`'s bindings, fake keys and a mocked `fetch`: routing, auth, credential stripping, CORS, rate limits, the geo-block fallback, streaming, WebSockets and the admin API.
-- `clients` starts the real Worker locally in front of one mock upstream, then drives each supported client library (Node and Python) through it, checking the reply, the upstream path, the key slot and that the token never leaves.
+- `sdk-compat` starts the real Worker locally in front of one mock upstream, then drives each supported client library (Node and Python) through it, checking the reply, the upstream path, the key slot and that the token never leaves.
 
-A client is "tested" only once its real configuration runs through `test/clients/`. One that only shares a credential slot with a tested client is compatible by construction, not proven.
+A client is "tested" only once its real configuration runs through `test/sdk-compat/`. One that only shares a credential slot with a tested client is compatible by construction, not proven.

@@ -14,7 +14,7 @@ export default defineConfig({
       },
       {
         // Real client libraries against a local Worker in front of a mock upstream.
-        test: { name: "clients", include: ["test/clients/*.test.ts"], testTimeout: 60_000, hookTimeout: 60_000 },
+        test: { name: "sdk-compat", include: ["test/sdk-compat/*.test.ts"], testTimeout: 60_000, hookTimeout: 60_000 },
       },
     ],
   },
