@@ -1,0 +1,9 @@
+# Minor-pinned: base-URL and endpoint defaults shift across minors. Setup: uv venv && uv pip install -r test/sdk-compat/requirements.txt
+litellm~=1.114.1
+instructor~=1.18.0
+openai~=3.74.0
+pydantic-ai-slim[openai]~=2.82.0
+llama-index-core~=0.14.26
+llama-index-llms-openai~=0.9.1
+llama-index-llms-anthropic~=0.13.1
+llama-index-llms-google-genai~=0.12.1

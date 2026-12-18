@@ -12,7 +12,7 @@ Constructor-created Worker sockets cannot opt into the half-open behavior used t
 
 ## Decision
 
-Use `fetch()` with an upgrade request, bridge the two sockets, and extend strip-all-then-set-one to query and subprotocol credentials. Reuse the OpenAI geo-403 fallback for upgrades.
+Use `fetch()` with an upgrade request, bridge the two sockets, and extend strip-all-then-set-one to query and subprotocol credentials. A subprotocol token routes exactly like a Bearer token, so path rules still apply (OpenRouter's `/api/alpha/realtime`). Reuse the OpenAI geo-403 fallback for upgrades.
 
 The geo-blocked Durable Object upgrade is covered with a fake object but has not been forced live. On 2026-07-05, OpenAI Realtime and Responses upgrades were verified against the deployed Worker; Gemini Live remains mock-only.
 

@@ -1,54 +1,53 @@
 {
   "name": "api-proxy",
-  "type": "module",
   "private": true,
-  "license": "MIT",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --deny-warnings --fix",
+    "format": "oxfmt --write",
+    "test": "vitest run",
+    "tidy": "bun run lint && bun run format && bun run typecheck && bun run test",
+    "postinstall": "lefthook install"
+  },
+  "dependencies": {
+    "hono": "^5.0.3"
+  },
+  "devDependencies": {
+    "@ai-sdk/anthropic": "^4.0.125",
+    "@ai-sdk/google": "^4.0.146",
+    "@ai-sdk/openai": "^4.0.140",
+    "@anthropic-ai/sdk": "^1.22.0",
+    "@cloudflare/vitest-plugin": "^1.13.0",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@genkit-ai/google-genai": "^1.45.0",
+    "@google/genai": "^3.12.0",
+    "@langchain/anthropic": "^1.6.10",
+    "@langchain/google-genai": "^2.3.11",
+    "@langchain/openai": "^1.9.0",
+    "@types/ws": "^8.18.2",
+    "ai": "^7.1.15",
+    "genkit": "^1.45.0",
+    "lefthook": "^2.3.3",
+    "openai": "^7.79.0",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.176.0",
+    "ws": "^8.23.4"
+  },
   "engines": {
     "node": ">=26"
   },
-  "devEngines": {
-    "packageManager": {
-      "name": "nub",
-      "version": "^0.5.0",
-      "onFail": "warn"
-    }
-  },
-  "scripts": {
-    "dev": "wrangler dev",
-    "test:unit": "vitest run --config vitest.config.ts",
-    "test:compat": "vitest run --config vitest.compat.config.ts",
-    "test:py": "node test/run-py.mjs",
-    "test": "nub run test:unit && nub run test:compat && nub run test:py",
-    "lint": "tsc --noEmit && biome check --write --unsafe .",
-    "prepare": "lefthook install"
-  },
-  "devDependencies": {
-    "@ai-sdk/anthropic": "^4.0.20",
-    "@ai-sdk/google": "^4.0.24",
-    "@ai-sdk/openai": "^4.0.20",
-    "@anthropic-ai/sdk": "^0.115.0",
-    "@biomejs/biome": "^2.5.5",
-    "@cloudflare/vitest-pool-workers": "^0.18.8",
-    "@cloudflare/workers-types": "^5.20260724.1",
-    "@genkit-ai/google-genai": "^1.40.1",
-    "@google/genai": "^2.13.0",
-    "@langchain/anthropic": "^1.5.2",
-    "@langchain/core": "^1.2.3",
-    "@langchain/google-genai": "^2.2.0",
-    "@langchain/openai": "^1.5.5",
-    "@types/ws": "^8.18.1",
-    "ai": "^7.0.37",
-    "genkit": "^1.40.1",
-    "lefthook": "^2.1.10",
-    "openai": "^6.49.0",
-    "typescript": "^7.0.2",
-    "vitest": "^4.1.10",
-    "wrangler": "^4.114.0",
-    "ws": "^8.21.1",
-    "zod": "^4.4.3"
-  },
-  "dependencies": {
-    "hono": "^4.12.32"
-  },
-  "packageManager": "nub@0.5.0"
+  "packageManager": "bun@1.4.5",
+  "trustedDependencies": [
+    "esbuild",
+    "lefthook",
+    "workerd"
+  ]
 }

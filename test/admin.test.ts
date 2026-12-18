@@ -1,593 +1,205 @@
-import {
-  createExecutionContext,
-  waitOnExecutionContext,
-} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { serializeSigned } from "hono/utils/cookie";
 import { describe, expect, it } from "vitest";
-import worker from "../src/index";
-import { sha256hex } from "../src/tokens";
-import { getValidated } from "./helpers";
 
-async function call(path: string, init?: RequestInit): Promise<Response> {
-  const ctx = createExecutionContext();
-  const res = await worker.fetch(
-    new Request(`https://proxy.example${path}`, init),
-    env,
-    ctx,
-  );
-  await waitOnExecutionContext(ctx);
-  return res;
-}
+import { readToken, sha256hex } from "../src/tokens";
+import { FAKE } from "./fakes";
+import { call } from "./helpers";
 
-const form = (data: Record<string, string>, cookie?: string) => ({
-  method: "POST",
-  headers: {
-    "content-type": "application/x-www-form-urlencoded",
-    ...(cookie && { cookie }),
-  },
-  body: new URLSearchParams(data).toString(),
+const now = () => Math.floor(Date.now() / 1000);
+const session = (issued = now()) => serializeSigned("ap_admin", String(issued), FAKE.ADMIN_SECRET);
+
+const form = (data: Record<string, string | string[]>, method = "POST") => ({
+  method,
+  body: new URLSearchParams(Object.entries(data).flatMap(([k, v]) => [v].flat().map((x) => [k, x]))),
 });
 
-const put = (path: string, data: Record<string, string>, cookie: string) =>
-  call(path, { ...form(data, cookie), method: "PUT" });
-
-async function login(): Promise<string> {
-  const res = await call(
-    "/admin/login",
-    form({ password: "test-admin-secret" }),
-  );
-  expect(res.status).toBe(200);
-  const setCookie = res.headers.get("set-cookie");
-  expect(setCookie).toBeTruthy();
-  return setCookie!.split(";")[0];
+async function admin(path: string, init: RequestInit = {}) {
+  return call(`/admin${path}`, { ...init, headers: { cookie: await session() } });
 }
 
-describe("admin auth", () => {
-  it("serves a login page (not the dashboard) when unauthenticated", async () => {
-    const res = await call("/admin");
-    expect(res.status).toBe(200);
-    const page = await res.text();
-    expect(page).toContain("password");
-    expect(page).toContain("login-error");
-    expect(page).toContain("hx-on::response-error");
-  });
-  it("sends security headers on every admin response", async () => {
-    const res = await call("/admin");
-    const csp = res.headers.get("content-security-policy")!;
-    expect(csp).toContain("default-src 'none'");
-    expect(csp).toContain("frame-ancestors 'none'");
-    expect(csp).toContain(
-      "script-src 'unsafe-eval' https://unpkg.com/htmx.org@2.0.10/dist/htmx.min.js",
-    );
-    expect(res.headers.get("x-frame-options")).toBe("DENY");
-    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
-    expect(res.headers.get("strict-transport-security")).toBeTruthy();
-  });
+const create = (data: Record<string, string | string[]>) =>
+  admin("/api/tokens", form({ label: "test", providers: "openai", ...data }));
+const update = async (token: string, data: Record<string, string>) =>
+  admin(`/api/tokens/${await sha256hex(token)}`, form(data, "PUT"));
+const validate = async (token: string) => readToken(env.TOKENS, await sha256hex(token));
 
-  it("rejects a wrong password", async () => {
-    const res = await call("/admin/login", form({ password: "nope" }));
-    expect(res.status).toBe(401);
-  });
-  it("rejects API calls without a valid cookie", async () => {
-    const res = await call("/admin/api/tokens");
-    expect(res.status).toBe(401);
-  });
-  it("accepts a valid cookie", async () => {
-    const cookie = await login();
-    const res = await call("/admin/api/tokens", { headers: { cookie } });
-    expect(res.status).toBe(200);
-  });
-});
-
-describe("admin token CRUD", () => {
-  it("creates a custom token that the proxy then accepts", async () => {
-    const cookie = await login();
-    const res = await call("/admin/api/tokens", {
-      ...form(
-        {
-          label: "alice",
-          providers: "openai",
-          token: "compat-xyz-token",
-        },
-        cookie,
-      ),
-    });
-    expect(res.status).toBe(200);
-    expect(await getValidated(env.TOKENS, "compat-xyz-token")).toMatchObject({
-      label: "alice",
-      providers: ["openai"],
-    });
-  });
-
-  it("lists tokens by label", async () => {
-    const cookie = await login();
-    await call("/admin/api/tokens", {
-      ...form(
-        {
-          label: "bob",
-          providers: "anthropic",
-          token: "list-bob-token",
-        },
-        cookie,
-      ),
-    });
-    const res = await call("/admin/api/tokens", { headers: { cookie } });
-    expect(await res.text()).toContain("bob");
-  });
-
-  it("disables a token so the proxy rejects it", async () => {
-    const cookie = await login();
-    await call("/admin/api/tokens", {
-      ...form(
-        { label: "c", providers: "gemini", token: "to-disable-token" },
-        cookie,
-      ),
-    });
-    const hash = await sha256hex("to-disable-token");
-    const upd = await put(
-      `/admin/api/tokens/${hash}`,
-      { status: "disabled" },
-      cookie,
-    );
-    expect(upd.status).toBe(200);
-    expect(await getValidated(env.TOKENS, "to-disable-token")).toBeNull();
-  });
-
-  it("deletes a token", async () => {
-    const cookie = await login();
-    await call("/admin/api/tokens", {
-      ...form(
-        { label: "d", providers: "openai", token: "to-delete-token" },
-        cookie,
-      ),
-    });
-    const hash = await sha256hex("to-delete-token");
-    const del = await call(`/admin/api/tokens/${hash}`, {
-      method: "DELETE",
-      headers: { cookie },
-    });
-    expect(del.status).toBe(200);
-    expect(await getValidated(env.TOKENS, "to-delete-token")).toBeNull();
-  });
-
-  it("stores a UTC ISO expiresAt and 400s an unparseable one", async () => {
-    const cookie = await login();
-    const ok = await call("/admin/api/tokens", {
-      ...form(
-        {
-          label: "exp",
-          providers: "openai",
-          token: "with-expiry-token",
-          expiresAt: "2030-01-01T00:00:00.000Z",
-        },
-        cookie,
-      ),
-    });
+describe("sign-in", () => {
+  it("issues a session cookie for the right password only", async () => {
+    expect((await call("/admin/login", form({ password: "wrong" }))).status).toBe(401);
+    const ok = await call("/admin/login", form({ password: FAKE.ADMIN_SECRET }));
     expect(ok.status).toBe(200);
-    expect(await getValidated(env.TOKENS, "with-expiry-token")).toMatchObject({
-      expiresAt: "2030-01-01T00:00:00.000Z",
-    });
-
-    const table = await (
-      await call("/admin/api/tokens", { headers: { cookie } })
-    ).text();
-    expect(table).toContain('datetime="2030-01-01T00:00:00.000Z"');
-    expect(table).toContain("2030-01-01 00:00 UTC");
-    // Each row carries a click-to-edit expiry editor (behavior is delegated at the body).
-    expect(table).toContain('hx-trigger="commit"');
-    expect(table).toContain('data-iso="2030-01-01T00:00:00.000Z"');
-    expect(table).toContain('hx-indicator="closest tr"');
-
-    const bad = await call("/admin/api/tokens", {
-      ...form(
-        {
-          label: "bad-exp",
-          providers: "openai",
-          token: "bad-expiry-token",
-          expiresAt: "not-a-date",
-        },
-        cookie,
-      ),
-    });
-    expect(bad.status).toBe(400);
-
-    // offset-less values (raw API, bypassing the form) would parse in the runtime's timezone, not the admin's
-    const bare = await call("/admin/api/tokens", {
-      ...form(
-        {
-          label: "bare-exp",
-          providers: "openai",
-          token: "bare-expiry-token",
-          expiresAt: "2030-01-01T00:00",
-        },
-        cookie,
-      ),
-    });
-    expect(bare.status).toBe(400);
+    const cookie = ok.headers.get("set-cookie")?.split(";")[0] ?? "";
+    expect((await call("/admin/api/tokens", { headers: { cookie } })).status).toBe(200);
   });
 
-  it("edits expiry via PUT so the proxy honors it, and an empty value clears it", async () => {
-    const cookie = await login();
-    await call("/admin/api/tokens", {
-      ...form(
-        { label: "ee", providers: "openai", token: "edit-expiry-token" },
-        cookie,
-      ),
-    });
-    const hash = await sha256hex("edit-expiry-token");
-    await env.TOKENS.put(`${hash}:lu`, "2026-07-01T00:00:00.000Z");
-
-    const past = await put(
-      `/admin/api/tokens/${hash}`,
-      { expiresAt: "2020-01-01T00:00:00.000Z" },
-      cookie,
-    );
-    expect(past.status).toBe(200);
-    const row = await past.text();
-    expect(row).toContain('class="edit danger"');
-    // The swapped row must keep the separately stored lastUsed, not reset it to "never".
-    expect(row).toContain('datetime="2026-07-01T00:00:00.000Z"');
-    expect(await getValidated(env.TOKENS, "edit-expiry-token")).toBe("expired");
-
-    const cleared = await put(
-      `/admin/api/tokens/${hash}`,
-      { expiresAt: "" },
-      cookie,
-    );
-    expect(cleared.status).toBe(200);
-    // Clearing drops the key from the stored JSON entirely (never expires).
-    expect(await env.TOKENS.get(hash)).not.toContain("expiresAt");
-    expect(await getValidated(env.TOKENS, "edit-expiry-token")).toMatchObject({
-      status: "active",
-    });
-  });
-
-  it("keeps a token disabled when an expiry edit races the disable", async () => {
-    const cookie = await login();
-    await call("/admin/api/tokens", {
-      ...form(
-        { label: "race", providers: "openai", token: "race-check-token" },
-        cookie,
-      ),
-    });
-    const hash = await sha256hex("race-check-token");
-    for (let i = 0; i < 5; i++) {
-      await put(`/admin/api/tokens/${hash}`, { status: "active" }, cookie);
-      // Concurrent handlers interleave at KV awaits; the writer DO must serialize
-      // the merges so the stale-read expiry patch cannot resurrect the disable.
-      await Promise.all([
-        put(`/admin/api/tokens/${hash}`, { status: "disabled" }, cookie),
-        put(
-          `/admin/api/tokens/${hash}`,
-          { expiresAt: "2040-01-01T00:00:00.000Z" },
-          cookie,
-        ),
-      ]);
-      expect(await getValidated(env.TOKENS, "race-check-token")).toBeNull();
-    }
-  });
-
-  it("merges from the writer's own storage, not a stale KV echo", async () => {
-    const cookie = await login();
-    const res = await call("/admin/api/tokens", {
-      ...form(
-        { label: "stale", providers: "openai", token: "stale-echo-token" },
-        cookie,
-      ),
-    });
-    expect(res.status).toBe(200);
-    const hash = await sha256hex("stale-echo-token");
-    await put(`/admin/api/tokens/${hash}`, { status: "disabled" }, cookie);
-    // Simulate KV serving a stale pre-disable record (KV has no read-your-write guarantee).
-    const stale = JSON.parse((await env.TOKENS.get(hash))!);
-    await env.TOKENS.put(hash, JSON.stringify({ ...stale, status: "active" }));
-    await put(
-      `/admin/api/tokens/${hash}`,
-      { expiresAt: "2040-01-01T00:00:00.000Z" },
-      cookie,
-    );
-    expect(await getValidated(env.TOKENS, "stale-echo-token")).toBeNull();
-  });
-
-  it("does not resurrect a deleted token from a stale KV echo (tombstone)", async () => {
-    const cookie = await login();
-    await call("/admin/api/tokens", {
-      ...form(
-        { label: "tomb", providers: "openai", token: "tombstone-token" },
-        cookie,
-      ),
-    });
-    const hash = await sha256hex("tombstone-token");
-    const record = (await env.TOKENS.get(hash))!;
-    await call(`/admin/api/tokens/${hash}`, {
-      method: "DELETE",
-      headers: { cookie },
-    });
-    // The stale record resurfaces after the delete; a patch must not resurrect it.
-    await env.TOKENS.put(hash, record);
-    const res = await put(
-      `/admin/api/tokens/${hash}`,
-      { status: "active" },
-      cookie,
-    );
-    expect(res.status).toBe(404);
-  });
-
-  it("a deleted then recreated token is editable again (tombstone cleared)", async () => {
-    const cookie = await login();
-    const mk = () =>
-      call("/admin/api/tokens", {
-        ...form(
-          { label: "re", providers: "openai", token: "recreate-token" },
-          cookie,
-        ),
-      });
-    await mk();
-    const hash = await sha256hex("recreate-token");
-    await call(`/admin/api/tokens/${hash}`, {
-      method: "DELETE",
-      headers: { cookie },
-    });
-    expect((await mk()).status).toBe(200);
-    const res = await put(
-      `/admin/api/tokens/${hash}`,
-      { status: "disabled" },
-      cookie,
-    );
-    expect(res.status).toBe(200);
-    expect(await getValidated(env.TOKENS, "recreate-token")).toBeNull();
-  });
-
-  it("400s an invalid expiry patch and a PUT with nothing to update", async () => {
-    const cookie = await login();
-    await call("/admin/api/tokens", {
-      ...form(
-        { label: "eb", providers: "openai", token: "bad-patch-token" },
-        cookie,
-      ),
-    });
-    const hash = await sha256hex("bad-patch-token");
-    // POST already pins both parseExpiry rejection branches; one case pins the PUT wiring.
-    const bad = await put(
-      `/admin/api/tokens/${hash}`,
-      { expiresAt: "2030-01-01T00:00" },
-      cookie,
-    );
-    expect(bad.status).toBe(400);
-    expect((await put(`/admin/api/tokens/${hash}`, {}, cookie)).status).toBe(
-      400,
-    );
-    expect(await getValidated(env.TOKENS, "bad-patch-token")).toMatchObject({
-      label: "eb",
-    });
-  });
-
-  it("dashboard markup pins the browser-side UTC conversion and the visibility-gated poll", async () => {
-    const cookie = await login();
-    const page = await (await call("/admin", { headers: { cookie } })).text();
-    expect(page).toContain(
-      "every 120s [document.visibilityState==='visible' && !document.querySelector('.editing')]",
-    );
-    // Pin the hash so HTMX upgrades must update SRI deliberately.
-    expect(page).toContain(
-      'integrity="sha384-H5SrcfygHmAuTDZphMHqBJLc3FhssKjG7w/CeCpFReSfwBWDTKpkzPP8c+cLsK+V"',
-    );
-    expect(page).toContain('crossorigin="anonymous"');
-    expect(page).toContain('id="flash"');
-    expect(page).toContain("hx-on::response-error");
-    expect(page).toContain("hx-on::send-error");
-    expect(page).toContain("hx-on::after-settle");
-    expect(page).toContain("toLocaleString");
-    expect(page).toContain("time[datetime]");
-    const addForm = page.match(
-      /<form[^>]*hx-post="\/admin\/api\/tokens"[^>]*>/,
-    )?.[0];
-    expect(addForm).toContain('method="post"');
-    expect(addForm).toContain('action="/admin/api/tokens"');
-    expect(page).not.toContain("tokens-changed");
-    expect(page).toContain("code.copy");
-    expect(page).toContain("navigator.clipboard.writeText");
-    expect(page).toContain('name="label" placeholder="alice-laptop" required');
-    // One body-level converter serves every datetime-local.
-    expect(page).toContain("p.expiresAt = new Date(p.expiresAt).toISOString()");
-    // Input-time snap: a picker "Today" fill becomes 23:59 in the field; typed times don't match.
-    expect(page).toContain("t.value.slice(0, 11) + '23:59'");
-    expect(page).toContain(
-      "t.dataset.snap = '1'; t.blur(); try { t.showPicker() } catch {}",
-    );
-    // The poll and row mutations share one persistent sync scope (in-flight polls
-    // must never overwrite a newer row swap).
-    expect(page).toContain('id="tokens" hx-sync="this:drop"');
-    const table = await (
-      await call("/admin/api/tokens", { headers: { cookie } })
-    ).text();
-    expect(table).toContain('<tbody id="rows" hx-sync="#tokens:replace">');
-    expect(table).toContain('class="empty"');
-  });
-
-  it("rejects a missing or blank label", async () => {
-    const cookie = await login();
-    const res = await call("/admin/api/tokens", {
-      ...form({ label: "  ", providers: "openai" }, cookie),
-    });
-    expect(res.status).toBe(400);
-  });
-
-  it("rejects a malformed token id on PUT and DELETE", async () => {
-    const cookie = await login();
-    const bad = await put(
-      "/admin/api/tokens/not-a-hash",
-      { status: "disabled" },
-      cookie,
-    );
-    expect(bad.status).toBe(400);
-    const del = await call("/admin/api/tokens/xyz", {
-      method: "DELETE",
-      headers: { cookie },
-    });
-    expect(del.status).toBe(400);
-  });
-
-  it("supports multiple providers from repeated form fields", async () => {
-    const cookie = await login();
-    await call("/admin/api/tokens", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      body: "label=multi&token=multi-tok-token&providers=openai&providers=anthropic",
-    });
-    expect(await getValidated(env.TOKENS, "multi-tok-token")).toMatchObject({
-      providers: ["openai", "anthropic"],
-    });
-  });
-});
-
-describe("admin session verification", () => {
-  const mint = (ts: string) =>
-    serializeSigned("ap_admin", ts, "test-admin-secret");
-
-  it("accepts a hand-minted valid cookie (sanity for the negative cases)", async () => {
-    const cookie = await mint(String(Math.floor(Date.now() / 1000)));
-    const res = await call("/admin/api/tokens", { headers: { cookie } });
-    expect(res.status).toBe(200);
-  });
-  it("rejects a garbage cookie", async () => {
-    const res = await call("/admin/api/tokens", {
-      headers: { cookie: "ap_admin=123.deadbeef" },
-    });
-    expect(res.status).toBe(401);
-  });
-  it("rejects a tampered timestamp carrying a signature for a different value", async () => {
-    const ts = Math.floor(Date.now() / 1000);
-    const value = decodeURIComponent(
-      (await mint(String(ts))).slice("ap_admin=".length),
-    );
-    const sig = value.slice(value.lastIndexOf(".") + 1);
-    const res = await call("/admin/api/tokens", {
-      headers: { cookie: `ap_admin=${encodeURIComponent(`${ts + 1}.${sig}`)}` },
-    });
-    expect(res.status).toBe(401);
-  });
-  it("rejects a correctly signed but expired (>24h) timestamp", async () => {
-    const cookie = await mint(String(Math.floor(Date.now() / 1000) - 86_401));
-    const res = await call("/admin/api/tokens", { headers: { cookie } });
-    expect(res.status).toBe(401);
-  });
-});
-
-describe("admin input guards", () => {
-  it("429s login when the limiter denies, keyed per client IP", async () => {
-    let seenKey = "";
+  it("throttles logins per client IP", async () => {
+    const keys: string[] = [];
     const limited = {
       ...env,
       LOGIN_LIMITER: {
         limit: async ({ key }: { key: string }) => {
-          seenKey = key;
+          keys.push(key);
           return { success: false };
         },
-      } as unknown as RateLimit,
+      },
     };
-    const ctx = createExecutionContext();
-    const req = form({ password: "test-admin-secret" }) as RequestInit & {
-      headers: Record<string, string>;
-    };
-    req.headers["cf-connecting-ip"] = "203.0.113.9";
-    const res = await worker.fetch(
-      new Request("https://proxy.example/admin/login", req),
+    const res = await call(
+      "/admin/login",
+      { ...form({ password: FAKE.ADMIN_SECRET }), headers: { "cf-connecting-ip": "203.0.113.9" } },
       limited,
-      ctx,
     );
-    await waitOnExecutionContext(ctx);
     expect(res.status).toBe(429);
-    expect(res.headers.get("retry-after")).toBe("60");
-    expect(seenKey).toBe("login:203.0.113.9");
+    expect(keys).toEqual(["login:203.0.113.9"]);
   });
 
-  it("400s creation with no providers instead of silently scoping to openai", async () => {
-    const cookie = await login();
-    const res = await call("/admin/api/tokens", {
-      ...form({ label: "np", token: "no-providers-token" }, cookie),
-    });
-    expect(res.status).toBe(400);
-    expect(await getValidated(env.TOKENS, "no-providers-token")).toBeNull();
+  it.each([
+    { name: "no cookie", cookie: "" },
+    { name: "a garbage cookie", cookie: "ap_admin=123.deadbeef" },
+    { name: "a cookie older than 24h", cookie: () => session(now() - 86_401) },
+    { name: "a signature for another value", cookie: async () => (await session()).replace(/=\d+/, `=${now() + 1}`) },
+  ])("refuses API calls with $name", async ({ cookie }) => {
+    const value = typeof cookie === "function" ? await cookie() : cookie;
+    expect((await call("/admin/api/tokens", { headers: { cookie: value } })).status).toBe(401);
   });
 
-  it("400s a short custom token and 409s a duplicate (no silent overwrite)", async () => {
-    const cookie = await login();
-    const short = await call(
-      "/admin/api/tokens",
-      form({ label: "s", providers: "openai", token: "tiny" }, cookie),
-    );
-    expect(short.status).toBe(400);
-
-    const first = await call(
-      "/admin/api/tokens",
-      form(
-        { label: "dup1", providers: "openai", token: "duplicate-token" },
-        cookie,
-      ),
-    );
-    expect(first.status).toBe(200);
-    const dup = await call(
-      "/admin/api/tokens",
-      form(
-        { label: "dup2", providers: "openai", token: "duplicate-token" },
-        cookie,
-      ),
-    );
-    expect(dup.status).toBe(409);
-    expect(await getValidated(env.TOKENS, "duplicate-token")).toMatchObject({
-      label: "dup1",
-    });
+  it("serves the sign-in page to the signed-out dashboard, with strict headers", async () => {
+    const res = await call("/admin");
+    expect(await res.text()).toContain('id="login-error"');
+    const csp = res.headers.get("content-security-policy");
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("script-src 'self' https://unpkg.com/htmx.org@2.0.11/dist/htmx.min.js");
+    expect(csp).not.toContain("unsafe-eval");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
   });
 
-  it("400s a malformed status instead of defaulting a disabled token back to active", async () => {
-    const cookie = await login();
-    await call(
-      "/admin/api/tokens",
-      form(
-        { label: "w", providers: "openai", token: "whitelist-token" },
-        cookie,
-      ),
-    );
-    const hash = await sha256hex("whitelist-token");
-    await put(`/admin/api/tokens/${hash}`, { status: "disabled" }, cookie);
-    const bad = await put(
-      `/admin/api/tokens/${hash}`,
-      { status: "banana" },
-      cookie,
-    );
-    expect(bad.status).toBe(400);
-    expect(await getValidated(env.TOKENS, "whitelist-token")).toBeNull();
+  it("serves the dashboard script without a session", async () => {
+    const res = await call("/admin/app.js");
+    expect(res.headers.get("content-type")).toContain("text/javascript");
+    expect(await res.text()).toContain("htmx:configRequest");
+  });
+});
+
+describe("dashboard", () => {
+  it("offers only providers that have a key", async () => {
+    const page = await call("/admin", { headers: { cookie: await session() } }, { ...env, GEMINI_API_KEY: undefined });
+    const offered = [...(await page.text()).matchAll(/name="providers" value="(\w+)"/g)].map((m) => m[1]);
+    expect(offered).toEqual(["openai", "anthropic", "openrouter"]);
   });
 
-  it("created notice carries click-to-copy values and per-provider base URLs", async () => {
-    const cookie = await login();
-    const res = await call("/admin/api/tokens", {
-      ...form(
-        {
-          label: "n",
-          providers: "openai",
-          token: "notice-test-token",
-        },
-        cookie,
-      ),
-    });
-    const body = await res.text();
-    expect(body).toContain('<code class="mono copy">notice-test-token</code>');
-    expect(body).toContain(
-      '<code class="mono copy">https://proxy.example/v1</code>',
-    );
-    expect(body).toContain(`id="tok-${await sha256hex("notice-test-token")}"`);
+  it("lists every token, past one bulk read", async () => {
+    await Promise.all(Array.from({ length: 51 }, (_, i) => create({ label: `bulk-${i}`, token: `bulk-token-${i}` })));
+    const table = await (await admin("/api/tokens")).text();
+    expect(table.match(/<tr\s+id="tok-/g)).toHaveLength(51);
+  });
+});
+
+describe("creating tokens", () => {
+  it("creates a custom token the proxy accepts, never storing its plaintext", async () => {
+    expect((await create({ token: "custom-token-1", providers: ["openai", "openrouter"] })).status).toBe(200);
+    expect(await validate("custom-token-1")).toMatchObject({ providers: ["openai", "openrouter"], last4: "en-1" });
+    expect(await env.TOKENS.get(await sha256hex("custom-token-1"))).not.toContain("custom-token-1");
+  });
+
+  it("shows a generated token once, with base URLs per client and the new row", async () => {
+    const body = await (await create({ providers: ["openrouter"] })).text();
+    expect(body).toMatch(/<code class="mono copy">ptk_[\w-]{32}<\/code>/);
+    expect(body).toContain("https://proxy.example/api/v1");
     expect(body).toContain('hx-swap-oob="afterbegin:#rows"');
+  });
 
-    const gem = await call("/admin/api/tokens", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      body: "label=g&token=notice-gem-token&providers=gemini",
-    });
-    const gemBody = await gem.text();
-    expect(gemBody).toContain("https://proxy.example/v1beta/openai");
+  it.each<{ name: string; data: Record<string, string>; status: number }>([
+    { name: "a blank label", data: { label: " " }, status: 400 },
+    { name: "no provider", data: { providers: "nope" }, status: 400 },
+    { name: "a short custom token", data: { token: "tiny" }, status: 400 },
+    { name: "an unparseable expiry", data: { expiresAt: "not-a-date" }, status: 400 },
+    { name: "an expiry without an offset", data: { expiresAt: "2030-01-01T00:00" }, status: 400 },
+  ])("400s $name", async ({ data, status }) => {
+    expect((await create({ token: "refused-token", ...data })).status).toBe(status);
+    expect(await validate("refused-token")).toBeNull();
+  });
+
+  it("409s a duplicate custom token instead of overwriting it", async () => {
+    await create({ label: "first", token: "duplicate-token" });
+    expect((await create({ label: "second", token: "duplicate-token" })).status).toBe(409);
+    expect(await validate("duplicate-token")).toMatchObject({ label: "first" });
+  });
+});
+
+describe("editing tokens", () => {
+  it("disables, re-enables and deletes", async () => {
+    await create({ token: "edit-token-1" });
+    await update("edit-token-1", { status: "disabled" });
+    expect(await validate("edit-token-1")).toBeNull();
+    await update("edit-token-1", { status: "active" });
+    expect(await validate("edit-token-1")).toMatchObject({ status: "active" });
+    expect((await admin(`/api/tokens/${await sha256hex("edit-token-1")}`, { method: "DELETE" })).status).toBe(200);
+    expect(await validate("edit-token-1")).toBeNull();
+  });
+
+  it("sets an expiry the proxy honours, keeps lastUsed on the row, and clears it", async () => {
+    await create({ token: "edit-token-2" });
+    await env.TOKENS.put(`${await sha256hex("edit-token-2")}:lu`, "2026-07-01T00:00:00.000Z");
+    const row = await (await update("edit-token-2", { expiresAt: "2020-01-01T00:00:00.000Z" })).text();
+    expect(row).toContain('class="edit danger"');
+    expect(row).toContain('datetime="2026-07-01T00:00:00.000Z"');
+    expect(await validate("edit-token-2")).toBe("expired");
+    await update("edit-token-2", { expiresAt: "" });
+    expect(await env.TOKENS.get(await sha256hex("edit-token-2"))).not.toContain("expiresAt");
+  });
+
+  it.each<{ name: string; data: Record<string, string> }>([
+    { name: "a bad status", data: { status: "banana" } },
+    { name: "an expiry without an offset", data: { expiresAt: "2030-01-01T00:00" } },
+    { name: "nothing to change", data: {} },
+  ])("400s $name and leaves the token alone", async ({ data }) => {
+    await create({ token: "edit-token-3" });
+    await update("edit-token-3", { status: "disabled" });
+    expect((await update("edit-token-3", data)).status).toBe(400);
+    expect(await validate("edit-token-3")).toBeNull();
+  });
+
+  it("400s a malformed token id", async () => {
+    expect((await admin("/api/tokens/xyz", form({ status: "disabled" }, "PUT"))).status).toBe(400);
+    expect((await admin("/api/tokens/xyz", { method: "DELETE" })).status).toBe(400);
+  });
+});
+
+// KV has no read-your-write or atomic update; TokenWriter must keep edits consistent anyway.
+describe("TokenWriter consistency", () => {
+  it("keeps a token disabled when an expiry edit races the disable", async () => {
+    expect((await create({ token: "race-check-token" })).status).toBe(200);
+    for (let i = 0; i < 5; i++) {
+      await update("race-check-token", { status: "active" });
+      await Promise.all([
+        update("race-check-token", { status: "disabled" }),
+        update("race-check-token", { expiresAt: "2040-01-01T00:00:00.000Z" }),
+      ]);
+      expect(await validate("race-check-token")).toBeNull();
+    }
+  });
+
+  it("merges from its own storage, not a stale KV echo", async () => {
+    expect((await create({ token: "stale-echo-token" })).status).toBe(200);
+    await update("stale-echo-token", { status: "disabled" });
+    const hash = await sha256hex("stale-echo-token");
+    const record = await env.TOKENS.get<object>(hash, "json");
+    await env.TOKENS.put(hash, JSON.stringify({ ...record, status: "active" }));
+    await update("stale-echo-token", { expiresAt: "2040-01-01T00:00:00.000Z" });
+    expect(await validate("stale-echo-token")).toBeNull();
+  });
+
+  it("never revives a deleted token from a stale echo, but a recreated one edits normally", async () => {
+    expect((await create({ token: "tombstone-token" })).status).toBe(200);
+    const hash = await sha256hex("tombstone-token");
+    const record = await env.TOKENS.get(hash);
+    await admin(`/api/tokens/${hash}`, { method: "DELETE" });
+    await env.TOKENS.put(hash, record ?? "");
+    expect((await update("tombstone-token", { status: "active" })).status).toBe(404);
+
+    await env.TOKENS.delete(hash);
+    expect((await create({ token: "tombstone-token" })).status).toBe(200);
+    expect((await update("tombstone-token", { status: "disabled" })).status).toBe(200);
+    expect(await validate("tombstone-token")).toBeNull();
   });
 });

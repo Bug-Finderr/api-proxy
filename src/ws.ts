@@ -1,92 +1,79 @@
-import { authorize, identify, stripAuthSlots } from "./auth";
+import { authorize, reject } from "./auth";
+import type { Env } from "./env";
+import { fetchUpstream, identify, toUpstream } from "./providers";
 import { touchLastUsed } from "./tokens";
-import { coarse, type Env, type Provider } from "./types";
-import {
-  egressStub,
-  isGeoBlock,
-  realKeyFor,
-  rewriteToUpstream,
-} from "./upstreams";
 
-// Browsers cannot set WebSocket headers, so OpenAI carries the key in Sec-WebSocket-Protocol.
-const OPENAI_KEY_SUBPROTOCOL = "openai-insecure-api-key.";
+// Browsers cannot set WebSocket headers, so OpenAI's browser clients send the key as a subprotocol.
+const KEY_PROTOCOL = "openai-insecure-api-key.";
+// A peer may not send these codes with close(); they are forwarded as a bare close().
+const UNSENDABLE = new Set([1004, 1005, 1006, 1015]);
 
-// Close codes a peer is not allowed to send back via close(); forward as a bare close() instead.
-const CLOSE_FORBIDDEN = new Set([1004, 1005, 1006, 1015]);
+export const forwardCloseCode = (code: number): number | null =>
+  code >= 1000 && code <= 4999 && !UNSENDABLE.has(code) ? code : null;
 
-const subprotocols = (header: string | null): string[] =>
-  header
-    ? header
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [];
-
-function subprotocolToken(header: string | null): string | null {
-  for (const v of subprotocols(header))
-    if (v.startsWith(OPENAI_KEY_SUBPROTOCOL))
-      return v.slice(OPENAI_KEY_SUBPROTOCOL.length) || null;
-  return null;
-}
-
-function identifyWs(req: Request, url: URL) {
-  const id = identify(req, url);
-  if (id) return id;
-  const token = subprotocolToken(req.headers.get("sec-websocket-protocol"));
-  return token ? { token, provider: "openai" as const } : null;
-}
-
-function prepareWsUpstream(
-  req: Request,
-  url: URL,
-  provider: Provider,
-  realKey: string,
-  env: Env,
-): { target: string; headers: Headers } {
-  // Workers open upstream sockets by fetching the http(s) URL with Upgrade, never ws://.
-  rewriteToUpstream(url, provider, env);
+export async function handleWsProxy(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const url = new URL(req.url);
+  const offered = (req.headers.get("sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
+  const smuggled = offered.find((p) => p.startsWith(KEY_PROTOCOL))?.slice(KEY_PROTOCOL.length);
+  const route = identify(req, url, smuggled);
+  if (!route) return reject(401, "missing token");
+  const auth = await authorize(env, route);
+  if (auth instanceof Response) return auth;
 
   const headers = new Headers(req.headers);
-  stripAuthSlots(headers, url);
-  // The handshake headers are runtime-owned; drop the client's and signal upgrade intent.
-  headers.delete("sec-websocket-key");
-  headers.delete("sec-websocket-version");
-  headers.delete("sec-websocket-accept");
+  toUpstream(url, headers, route, auth.key, env);
+  if (route.provider === "gemini" && route.slot === "x-goog-api-key") {
+    // Gemini Live takes its key in the query.
+    headers.delete("x-goog-api-key");
+    url.searchParams.set("key", auth.key);
+  }
+  // The runtime owns the handshake; forward only the subprotocols that carry no key.
+  for (const h of ["sec-websocket-key", "sec-websocket-version", "sec-websocket-accept", "sec-websocket-protocol"])
+    headers.delete(h);
+  const kept = offered.filter((p) => p && !p.startsWith(KEY_PROTOCOL));
+  if (kept.length) headers.set("sec-websocket-protocol", kept.join(", "));
   headers.set("upgrade", "websocket");
 
-  if (provider === "gemini") {
-    url.searchParams.set("key", realKey); // Gemini Live takes the key in the query
-  } else if (provider === "anthropic") {
-    headers.set("x-api-key", realKey);
-  } else {
-    headers.set("authorization", `Bearer ${realKey}`);
+  let res: Response;
+  try {
+    // Workers open upstream sockets by fetching the https URL with an Upgrade header.
+    res = await fetchUpstream(env, route.provider, () => new Request(url, { headers }));
+  } catch (err) {
+    console.error("ws upstream connect failed", err);
+    return reject(502, "upstream connect failed");
   }
+  const upstream = res.webSocket;
+  if (!upstream) return res;
 
-  const kept = subprotocols(headers.get("sec-websocket-protocol")).filter(
-    (s) => !s.startsWith(OPENAI_KEY_SUBPROTOCOL),
-  );
-  if (kept.length) headers.set("sec-websocket-protocol", kept.join(", "));
-  else headers.delete("sec-websocket-protocol");
+  const [client, server] = Object.values(new WebSocketPair());
+  for (const socket of [upstream, server]) {
+    // This compatibility date delivers Blob frames by default, which send() silently drops.
+    socket.binaryType = "arraybuffer";
+    socket.accept({ allowHalfOpen: true });
+  }
+  bridge(server, upstream);
+  bridge(upstream, server);
+  ctx.waitUntil(touchLastUsed(env.TOKENS, auth.hash));
 
-  return { target: url.toString(), headers };
+  // Browsers fail the handshake unless the server echoes one of the offered subprotocols.
+  const negotiated = res.headers.get("sec-websocket-protocol");
+  return new Response(null, {
+    status: 101,
+    webSocket: client,
+    headers: negotiated ? { "sec-websocket-protocol": negotiated } : undefined,
+  });
 }
 
-export function forwardCloseCode(code: number): number | null {
-  return code >= 1000 && code <= 4999 && !CLOSE_FORBIDDEN.has(code)
-    ? code
-    : null;
-}
-
-function pump(from: WebSocket, to: WebSocket): void {
-  from.addEventListener("message", (e: MessageEvent) => {
+function bridge(from: WebSocket, to: WebSocket): void {
+  from.addEventListener("message", (e) => {
     try {
-      to.send(e.data as string | ArrayBuffer);
+      to.send(e.data);
     } catch {}
   });
-  from.addEventListener("close", (e: CloseEvent) => {
+  from.addEventListener("close", (e) => {
     try {
       const code = forwardCloseCode(e.code);
-      if (code !== null) to.close(code, e.reason);
+      if (code) to.close(code, e.reason);
       else to.close();
     } catch {}
   });
@@ -95,65 +82,4 @@ function pump(from: WebSocket, to: WebSocket): void {
       to.close(1011, "upstream error");
     } catch {}
   });
-}
-
-export async function handleWsProxy(
-  req: Request,
-  env: Env,
-  ctx: ExecutionContext,
-): Promise<Response> {
-  const url = new URL(req.url);
-  const id = identifyWs(req, url);
-  if (!id) return new Response("missing token", { status: 401 });
-
-  const auth = await authorize(env, id.token, id.provider);
-  if ("status" in auth)
-    return new Response(auth.message, {
-      status: auth.status,
-      headers: auth.status === 429 ? { "retry-after": "60" } : undefined,
-    });
-
-  const { target, headers } = prepareWsUpstream(
-    req,
-    url,
-    id.provider,
-    realKeyFor(id.provider, env),
-    env,
-  );
-
-  let upstreamRes: Response;
-  try {
-    upstreamRes = await fetch(target, { headers });
-    if (coarse(id.provider) === "openai" && (await isGeoBlock(upstreamRes))) {
-      console.warn(
-        "openai geo-403 on ws upgrade; retrying via the US egress DO",
-      );
-      upstreamRes = await egressStub(env).fetch(
-        new Request(target, { headers }),
-      );
-    }
-  } catch (err) {
-    console.error("ws upstream connect failed", err);
-    return new Response("upstream connect failed", { status: 502 });
-  }
-
-  const upstream = upstreamRes.webSocket;
-  if (!upstream) return upstreamRes;
-
-  const [client, server] = Object.values(new WebSocketPair());
-  // Force ArrayBuffer: this compatibility_date delivers Blob frames by default, which send() rejects (silent drop).
-  upstream.binaryType = "arraybuffer";
-  server.binaryType = "arraybuffer";
-  upstream.accept({ allowHalfOpen: true });
-  server.accept({ allowHalfOpen: true });
-  pump(server, upstream);
-  pump(upstream, server);
-
-  ctx.waitUntil(touchLastUsed(env.TOKENS, auth.hash));
-
-  const res = new Response(null, { status: 101, webSocket: client });
-  // A browser handshake fails unless the server picks one of the client's offered subprotocols.
-  const negotiated = upstreamRes.headers.get("sec-websocket-protocol");
-  if (negotiated) res.headers.set("sec-websocket-protocol", negotiated);
-  return res;
 }

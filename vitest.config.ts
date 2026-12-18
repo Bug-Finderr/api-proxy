@@ -1,30 +1,21 @@
-import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
-// Tier 1 runs proxy logic in workerd with mocked upstreams and fake provider bindings.
-// Limiter tests inject bindings; their absence exercises the fail-open path.
+import { FAKE } from "./test/fakes.ts";
+
 export default defineConfig({
   test: {
-    include: ["test/**/*.test.ts"],
-    exclude: ["test/sdk-compat/**"],
-  },
-  plugins: [
-    cloudflareTest({
-      main: "./src/index.ts",
-      miniflare: {
-        compatibilityDate: "2026-07-01", // keep in sync with wrangler.toml
-        kvNamespaces: ["TOKENS"],
-        durableObjects: {
-          US_EGRESS: { className: "UsEgress", useSQLite: true },
-          TOKEN_WRITER: { className: "TokenWriter", useSQLite: true },
-        },
-        bindings: {
-          OPENAI_API_KEY: "real-openai-key-FAKE",
-          ANTHROPIC_API_KEY: "real-anthropic-key-FAKE",
-          GEMINI_API_KEY: "real-gemini-key-FAKE",
-          ADMIN_SECRET: "test-admin-secret",
-        },
+    restoreMocks: true,
+    projects: [
+      {
+        // Proxy logic inside workerd, with wrangler.toml's bindings, fake keys and a mocked fetch.
+        plugins: [cloudflareTest({ wrangler: { configPath: "./wrangler.toml" }, miniflare: { bindings: FAKE } })],
+        test: { name: "worker", include: ["test/*.test.ts"] },
       },
-    }),
-  ],
+      {
+        // Real client libraries against a local Worker in front of a mock upstream.
+        test: { name: "sdk-compat", include: ["test/sdk-compat/*.test.ts"], testTimeout: 60_000, hookTimeout: 60_000 },
+      },
+    ],
+  },
 });

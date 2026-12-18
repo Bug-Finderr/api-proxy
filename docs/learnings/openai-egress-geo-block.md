@@ -20,6 +20,6 @@ A post-fix run returned 25/25 HTTP 200 responses through US-jurisdiction Durable
 
 ## Decision
 
-Try direct edge egress first. Retry only OpenAI's geo-specific 403 through `env.US_EGRESS.jurisdiction("us")`. This keeps provider credentials inside Cloudflare while limiting fallback cost to affected requests.
+Try direct edge egress first. Retry only OpenAI's geo-specific 403 through `env.US_EGRESS.jurisdiction("us")`. This keeps provider credentials inside Cloudflare while limiting fallback cost to affected requests. OpenRouter documents no country block, so its 403s pass through unretried.
 
 Sources: [Cloudflare Durable Object data location](https://developers.cloudflare.com/durable-objects/reference/data-location/), [Smart Placement](https://developers.cloudflare.com/workers/configuration/placement/), [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/).

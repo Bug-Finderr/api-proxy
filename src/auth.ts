@@ -1,59 +1,29 @@
-import { getValidatedByHash, sha256hex } from "./tokens";
-import { coarse, type Env, type Provider, type TokenMetadata } from "./types";
+import type { Env } from "./env";
+import { PROVIDERS, type Route } from "./providers";
+import { readToken, sha256hex } from "./tokens";
 
-/** Infer the provider from the HTTP auth slot carrying the proxy token. */
-export function identify(
-  req: Request,
-  url: URL,
-): { token: string; provider: Provider } | null {
-  const h = req.headers;
-  const xApiKey = h.get("x-api-key");
-  if (xApiKey) return { token: xApiKey, provider: "anthropic" };
-  const xGoog = h.get("x-goog-api-key");
-  if (xGoog) return { token: xGoog, provider: "gemini" };
-  const m = /^Bearer\s+(.+)$/i.exec(h.get("authorization") ?? "");
-  if (m) {
-    const provider = url.pathname.startsWith("/v1beta/openai/")
-      ? "gemini-openai"
-      : "openai";
-    return { token: m[1].trim(), provider };
-  }
-  const key = url.searchParams.get("key");
-  return key ? { token: key, provider: "gemini" } : null;
-}
+export const reject = (status: number, error: string, headers?: HeadersInit) =>
+  Response.json({ error }, { status, headers });
 
-/** Remove every HTTP auth slot read by identify(). */
-export function stripAuthSlots(headers: Headers, url: URL): void {
-  headers.delete("x-api-key");
-  headers.delete("x-goog-api-key");
-  headers.delete("authorization");
-  url.searchParams.delete("key");
-}
-
-export async function authorize(
-  env: Env,
-  token: string,
-  provider: Provider,
-): Promise<{ hash: string } | { status: number; message: string }> {
-  const hash = await sha256hex(token);
-  let meta: TokenMetadata | "expired" | null;
+/** The token's hash and the provider key to send upstream, or the response refusing the request. */
+export async function authorize(env: Env, route: Route): Promise<{ hash: string; key: string } | Response> {
+  const hash = await sha256hex(route.token);
+  let meta: Awaited<ReturnType<typeof readToken>>;
   try {
-    meta = await getValidatedByHash(env.TOKENS, hash);
+    meta = await readToken(env.TOKENS, hash);
   } catch (err) {
-    // KV outage / exhausted read quota: a controlled 503, not an unhandled 1101.
+    // A KV outage or spent read quota gets a clear 503, not an unhandled exception.
     console.error("token store read failed", err);
-    return { status: 503, message: "token store unavailable" };
+    return reject(503, "token store unavailable");
   }
-  if (meta === "expired") return { status: 401, message: "token expired" };
-  if (!meta) return { status: 401, message: "invalid or revoked token" };
-  if (!meta.providers.includes(coarse(provider)))
-    return { status: 403, message: "token not allowed for provider" };
-
-  // Fail-open: an erroring limiter must never brick the proxy. The binding counts
-  // per-colo, so it is a loose ceiling, not strict abuse prevention.
+  if (meta === "expired") return reject(401, "token expired");
+  if (!meta) return reject(401, "invalid or revoked token");
+  if (!meta.providers.includes(route.provider)) return reject(403, "token not allowed for provider");
+  // Fail open: the limiter is loose per-location abuse control and must never take the proxy down.
   try {
     if (!(await env.RATE_LIMITER.limit({ key: hash })).success)
-      return { status: 429, message: "rate limit exceeded" };
+      return reject(429, "rate limit exceeded", { "retry-after": "60" });
   } catch {}
-  return { hash };
+  const key = env[PROVIDERS[route.provider].key];
+  return key ? { hash, key } : reject(501, `${route.provider} is not configured on this proxy`);
 }

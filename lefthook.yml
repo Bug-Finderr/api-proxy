@@ -1,7 +1,17 @@
-# Apply only safe Biome fixes to staged files.
 pre-commit:
-  commands:
-    check:
-      glob: "*.{js,ts,cjs,mjs,mts,d.cts,d.mts,jsx,tsx,json,jsonc,css}"
-      run: nub exec biome check --write --no-errors-on-unmatched --files-ignore-unknown=true {staged_files}
+  piped: true
+
+  jobs:
+    - name: linting
+      glob: "*.{js,ts,mjs,cjs,mts,cts}"
+      exclude:
+        - "_legacy/**"
+      run: bunx oxlint --deny-warnings --fix {staged_files}
+      stage_fixed: true
+
+    - name: formatting
+      glob: "*.{js,ts,mjs,cjs,mts,cts,json,jsonc,md,yml,yaml,toml,html,css}"
+      exclude:
+        - "_legacy/**"
+      run: bunx oxfmt --write {staged_files}
       stage_fixed: true

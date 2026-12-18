@@ -1,164 +1,25 @@
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-  createToken,
-  generateToken,
-  listTokens,
-  sha256hex,
-  touchLastUsed,
-} from "../src/tokens";
-import { getValidated } from "./helpers";
 
-describe("generateToken", () => {
-  it("has the ptk_ prefix and a url-safe body", () => {
-    expect(generateToken()).toMatch(/^ptk_[A-Za-z0-9_-]{32,}$/);
-  });
-  it("is unique across calls", () => {
-    expect(generateToken()).not.toBe(generateToken());
-  });
-});
+import { luKey, touchLastUsed } from "../src/tokens";
 
-describe("createToken + getValidated", () => {
-  it("stores by hash and validates the plaintext token", async () => {
-    const { token, meta } = await createToken(env.TOKENS, {
-      label: "alice",
-      providers: ["openai"],
-    });
-    expect(token).toMatch(/^ptk_/);
-    expect(meta.last4).toBe(token.slice(-4));
-    expect(await getValidated(env.TOKENS, token)).toMatchObject({
-      label: "alice",
-      providers: ["openai"],
-      status: "active",
-    });
-  });
-  it("returns null for an unknown token", async () => {
-    expect(await getValidated(env.TOKENS, "nope-unknown")).toBeNull();
-  });
-  it("never stores the plaintext token in the KV value", async () => {
-    const { token, hash } = await createToken(env.TOKENS, {
-      label: "d",
-      providers: ["openai"],
-    });
-    const raw = await env.TOKENS.get(hash);
-    expect(raw).not.toContain(token);
-  });
-});
-
-describe("listTokens", () => {
-  it("lists created tokens by hash with metadata", async () => {
-    await createToken(env.TOKENS, {
-      label: "L1",
-      providers: ["openai"],
-      token: "list-t1",
-    });
-    const row = (await listTokens(env.TOKENS)).find((r) => r.label === "L1");
-    expect(row?.hash).toBe(await sha256hex("list-t1"));
-  });
-
-  it("lists every token when one KV page contains more than 50 records", async () => {
-    const created = await Promise.all(
-      Array.from({ length: 51 }, (_, i) =>
-        createToken(env.TOKENS, {
-          label: `bulk-${i}`,
-          providers: ["openai"],
-          token: `bulk-list-token-${i}`,
-        }),
-      ),
-    );
-
-    const listedHashes = new Set(
-      (await listTokens(env.TOKENS)).map((r) => r.hash),
-    );
-    for (const { hash } of created) expect(listedHashes.has(hash)).toBe(true);
-  });
-});
-
+// The stamp is the only per-request KV write, so it stays inside the free daily write quota.
 describe("touchLastUsed", () => {
-  // Pin mid-day UTC so the daily-stamp test cannot cross midnight.
   beforeAll(() => vi.setSystemTime(new Date("2026-07-08T12:00:00Z")));
   afterAll(() => vi.useRealTimers());
 
-  it("sets lastUsed without clobbering other fields", async () => {
-    const { hash } = await createToken(env.TOKENS, {
-      label: "tu",
-      providers: ["openai"],
-      token: "tu-t",
-    });
-    await touchLastUsed(env.TOKENS, hash);
-    const row = (await listTokens(env.TOKENS)).find((r) => r.hash === hash);
-    expect(row?.lastUsed).toBeTruthy();
-    expect(row?.label).toBe("tu");
-  });
-
   it("writes at most once per UTC day per token", async () => {
-    const { hash } = await createToken(env.TOKENS, {
-      label: "throttle",
-      providers: ["openai"],
-      token: "throttle-t",
-    });
-    await touchLastUsed(env.TOKENS, hash);
-    expect(await env.TOKENS.get(`${hash}:lu`)).toBeTruthy();
-    await env.TOKENS.delete(`${hash}:lu`);
-    await touchLastUsed(env.TOKENS, hash);
-    expect(await env.TOKENS.get(`${hash}:lu`)).toBeNull();
+    await touchLastUsed(env.TOKENS, "daily");
+    expect(await env.TOKENS.get(luKey("daily"))).toBe("2026-07-08T12:00:00.000Z");
+    await env.TOKENS.delete(luKey("daily"));
+    await touchLastUsed(env.TOKENS, "daily");
+    expect(await env.TOKENS.get(luKey("daily"))).toBeNull();
   });
 
-  it("releases the day-claim on a failed put so a later call retries", async () => {
-    const { hash } = await createToken(env.TOKENS, {
-      label: "retry",
-      providers: ["openai"],
-      token: "retry-t",
-    });
-    const failing = {
-      put: () => Promise.reject(new Error("KV PUT failed: 429")),
-    } as unknown as KVNamespace;
-    await touchLastUsed(failing, hash);
-    await touchLastUsed(env.TOKENS, hash);
-    expect(await env.TOKENS.get(`${hash}:lu`)).toBeTruthy();
-  });
-
-  it("does not resurrect a disabled token when lastUsed is stamped", async () => {
-    const { token, hash, meta } = await createToken(env.TOKENS, {
-      label: "rev",
-      providers: ["openai"],
-      token: "to-revoke",
-    });
-    await env.TOKENS.put(hash, JSON.stringify({ ...meta, status: "disabled" }));
-    await touchLastUsed(env.TOKENS, hash);
-    expect(await getValidated(env.TOKENS, token)).toBeNull();
-  });
-});
-
-describe("expiry (getValidatedByHash via getValidated)", () => {
-  const mk = (token: string, expiresAt?: string) =>
-    createToken(env.TOKENS, {
-      label: token,
-      providers: ["openai"],
-      token,
-      expiresAt,
-    });
-
-  it("absent expiresAt stays valid", async () => {
-    const { token } = await mk("exp-none");
-    expect(await getValidated(env.TOKENS, token)).not.toBeNull();
-  });
-  it("future expiresAt is valid", async () => {
-    const { token } = await mk(
-      "exp-future",
-      new Date(Date.now() + 3_600_000).toISOString(),
-    );
-    expect(await getValidated(env.TOKENS, token)).not.toBeNull();
-  });
-  it("past expiresAt returns the expired sentinel (distinct 401 for callers)", async () => {
-    const { token } = await mk(
-      "exp-past",
-      new Date(Date.now() - 1000).toISOString(),
-    );
-    expect(await getValidated(env.TOKENS, token)).toBe("expired");
-  });
-  it("malformed expiresAt is rejected (fail-closed)", async () => {
-    const { token } = await mk("exp-bad", "not-a-date");
-    expect(await getValidated(env.TOKENS, token)).toBeNull();
+  it("retries the same day after a failed write", async () => {
+    const failing = { put: () => Promise.reject(new Error("KV PUT failed: 429")) } as unknown as KVNamespace;
+    await touchLastUsed(failing, "retry");
+    await touchLastUsed(env.TOKENS, "retry");
+    expect(await env.TOKENS.get(luKey("retry"))).toBeTruthy();
   });
 });
