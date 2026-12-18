@@ -1,0 +1,6 @@
+# Local `bun run dev` secrets: copy to .dev.vars. Set a key for each provider to serve.
+ADMIN_SECRET=
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+GEMINI_API_KEY=
+OPENROUTER_API_KEY=

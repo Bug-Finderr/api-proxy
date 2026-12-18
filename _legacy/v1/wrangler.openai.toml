@@ -1,5 +1,0 @@
-name = "openai-proxy"
-main = "openai.ts"
-compatibility_date = "2025-01-01"
-workers_dev = true
-preview_urls = false

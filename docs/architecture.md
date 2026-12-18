@@ -1,92 +1,80 @@
 # Architecture
 
-`api-proxy` is one Cloudflare Worker for OpenAI, Anthropic, and Google Gemini traffic. It handles HTTP, WebSocket upgrades, and the admin dashboard.
-
-This document describes the current design. [`learnings/`](learnings/) keeps evidence and the reasons behind non-obvious decisions. [`_legacy/v1/`](../_legacy/v1/) is historical reference only.
+`api-proxy` is one Cloudflare Worker in front of OpenAI, Anthropic, Google Gemini and OpenRouter. It serves HTTP, WebSocket upgrades and the admin dashboard. [decisions.md](decisions.md) keeps the evidence and reasons behind the choices below.
 
 ## Invariants
 
-- Provider keys stay in Cloudflare secrets and are read only after authorization.
-- Proxy-token plaintext is shown once and never persisted.
-- Every recognized inbound credential slot is removed before exactly one provider credential is set.
-- Except for CORS preflight, provider traffic requires an active, unexpired token with the requested provider in scope.
-- Automated tests use fake credentials and mock upstreams, never live providers.
+- Provider keys live in Cloudflare secrets and are read only after a request is authorized.
+- Proxy-token plaintext is shown once and never stored.
+- Every recognized credential slot is removed before exactly one provider key is set.
+- Apart from CORS preflight, provider traffic needs an active, unexpired token scoped to that provider.
+- Automated tests use fake keys and mock upstreams, never live providers.
 
 ## Request flow
 
-`src/index.ts` sends WebSocket upgrades to `src/ws.ts`, `/admin` traffic to the Hono admin app, and other requests to `src/proxy.ts`.
+`src/index.ts` sends WebSocket upgrades to `src/ws.ts`, `/admin` to the Hono app in `src/admin/`, and everything else to `src/proxy.ts`. The proxy path never imports Hono or admin code.
 
-An HTTP request follows this path:
+1. `identify()` picks the provider from the path and credential headers and takes the proxy token from them.
+2. `authorize()` hashes the token, reads its record from KV, then checks status, expiry, provider scope, the loose per-location rate limit, and that the provider has a key.
+3. `toUpstream()` swaps in the provider's origin, strips every credential slot and sets the one real key. Path and query stay as sent, minus `?key=`.
+4. The upstream response streams back unchanged, and a best-effort `lastUsed` stamp is scheduled.
 
-1. Identify the provider and extract the proxy token from the client's normal credential slot.
-2. Hash the token and read its metadata from KV.
-3. Check status, expiry, provider scope, and the loose per-location rate-limit threshold.
-4. Rewrite only the upstream origin, remove all recognized credential slots, and set the selected provider key.
-5. Stream the upstream response and schedule a best-effort `lastUsed` stamp.
+| Refusal                           | Status |
+| --------------------------------- | ------ |
+| Missing, unknown, disabled token  | 401    |
+| Expired token (`token expired`)   | 401    |
+| Token not scoped to the provider  | 403    |
+| Rate limit (`Retry-After: 60`)    | 429    |
+| Provider has no key on this proxy | 501    |
+| Token store unreachable           | 503    |
+| Upstream unreachable              | 502    |
 
-Missing or invalid tokens return 401, a scope mismatch returns 403, and a rate-limit denial returns 429. A token-store failure returns 503. Rate-limiter failures are fail-open so that the abuse-control layer cannot disable the proxy. Expected 401, 403, and 429 responses are not logged, preventing request-driven log spam.
+The rate limiter fails open so abuse control can never take the proxy down. Expected refusals are not logged.
 
-## Provider identification and credential replacement
+## Routing
 
-Routing uses the credential slot already chosen by the client. This keeps each provider's native path and avoids a proxy-specific path prefix.
+Clients keep their provider's own paths and credential header, so they change only the base URL and key. Rules apply in order:
 
-| Inbound signal, in precedence order | Provider |
-|---|---|
-| `x-api-key` | Anthropic |
-| `x-goog-api-key` | Gemini |
-| Bearer plus `/v1beta/openai/*` | Gemini's OpenAI-compatible API |
-| Bearer | OpenAI |
-| `?key=` when no earlier slot matched | Gemini |
+| Request                                         | Provider              | Key sent upstream as |
+| ----------------------------------------------- | --------------------- | -------------------- |
+| Path under `/api/`, Bearer or `x-api-key`       | OpenRouter            | Bearer               |
+| `x-api-key`, or Bearer with `anthropic-version` | Anthropic             | `x-api-key`          |
+| `x-goog-api-key`                                | Gemini                | `x-goog-api-key`     |
+| Bearer on `/v1beta/openai/*`                    | Gemini (OpenAI-style) | Bearer               |
+| Bearer                                          | OpenAI                | Bearer               |
+| `?key=` and nothing above                       | Gemini                | `x-goog-api-key`     |
 
-The OpenAI-compatible Gemini route uses the same token scope as native Gemini.
-
-Before forwarding, the Worker removes Bearer, `x-api-key`, `x-goog-api-key`, and `?key=` credentials, then sets one real provider credential. WebSocket handling also removes OpenAI's key-bearing subprotocol entry. Removing every slot prevents an extra client credential from leaking upstream.
+OpenRouter is matched by path because its Anthropic-style endpoint takes `x-api-key` too. Anthropic is matched by `anthropic-version` because its SDKs from 1.x send the key as Bearer. The upstream URL is built by changing the parsed URL's origin, never by resolving the path, so a `//host` path cannot escape to another host.
 
 ## Tokens and consistency
 
-KV stores token metadata under `SHA-256(token)`. Metadata includes the label, last four characters, provider scope, status, creation time, and optional UTC expiry. Expiry is checked during validation rather than with KV TTL, so expired rows remain visible and the separate usage key is not orphaned. See [the expiry decision](learnings/token-expiry-check-at-validate.md).
+KV stores each token's metadata under `SHA-256(token)`: label, last four characters, provider scope, status, creation time and an optional UTC expiry. Expiry is checked on every read rather than with KV TTL, so expired rows stay visible.
 
-`lastUsed` lives in `<hash>:lu`, not in the token record. Updating activity can therefore never rewrite an older token record over a revocation. Stamps are intentionally coarse to stay within the Free-plan KV write budget. See [the KV quota learning](learnings/kv-free-tier-write-quota.md).
+`lastUsed` lives in a separate `<hash>:lu` key, so recording activity can never overwrite a revocation. It is stamped at most once per UTC day per token and isolate, to stay inside the free KV write quota.
 
-KV does not provide the atomic read-modify-write behavior needed by admin edits. A per-token `TokenWriter` Durable Object serializes create, patch, and delete operations and keeps the latest merge base in its own storage. KV remains the read store used by request authorization. A deletion marker prevents stale KV data from reviving a removed token; creating the same token again clears that marker.
+KV has no atomic read-modify-write and no read-your-write guarantee. A `TokenWriter` Durable Object per token therefore serializes create, edit and delete, and merges from its own storage. KV stays the store the proxy reads. A tombstone stops a stale KV copy from reviving a deleted token; creating the same token again clears it.
 
-KV changes can take 60 seconds or more to appear in another Cloudflare location. If access must end globally without that delay, rotate the provider credential.
+KV changes can take a minute or more to reach other locations. To cut access everywhere at once, rotate the provider key.
 
-## Protocol-specific behavior
+## Protocols
 
-### CORS and Gemini uploads
+**CORS.** `OPTIONS` is answered before auth because preflight carries no credentials. Real requests still go through auth. Gemini's upload-start response is returned unchanged, so the browser uploads straight to Google past the Worker's body limit.
 
-`OPTIONS` is answered before authorization because browser preflight does not include the later request's credential headers. The actual request still follows normal authorization and credential replacement.
+**WebSockets.** An upgrade goes through the same auth, then the Worker fetches the upstream with an `Upgrade` header and bridges the two sockets. OpenAI's browser clients carry the token in an `openai-insecure-api-key.<token>` subprotocol, which is dropped before forwarding. Gemini Live takes its key in `?key=`. Auth and rate limiting happen once per connection; revocation affects the next connection, not an open one.
 
-Gemini's upload-start response contains an absolute, self-authenticating continuation URL. It is returned unchanged, allowing the client to upload directly to Google without the Worker's body-size limit. See [the CORS and upload learning](learnings/cors-preflight-and-upload-passthrough.md).
-
-### WebSockets
-
-WebSockets share the HTTP authorization path, then connect upstream through `fetch()` with an upgrade request and bridge both sockets. Supported token slots are Bearer, Anthropic's `x-api-key`, Gemini's `?key=`, and OpenAI's browser subprotocol entry.
-
-Authorization and rate limiting happen once during the upgrade. Open frames are not revalidated after revocation. The fetched-socket design and close coordination are explained in [the WebSocket learning](learnings/websocket-proxy-auth-slots.md).
-
-### OpenAI geo-block fallback
-
-OpenAI requests use the direct edge first. Only an `unsupported_country_region_territory` 403 is retried through a US-jurisdiction Durable Object. The same fallback handles HTTP and WebSocket upgrades. It keeps the provider key inside Cloudflare and avoids charging every request for a Durable Object hop. Evidence and rejected alternatives are in [the geo-block learning](learnings/openai-egress-geo-block.md).
+**OpenAI geo-block.** OpenAI requests go direct first. Only an `unsupported_country_region_territory` 403 is retried, once, through a Durable Object in the US jurisdiction. HTTP request bodies to OpenAI are buffered so they can be replayed.
 
 ## Admin dashboard
 
-The server-rendered Hono app lives under `/admin`. The browser submits the admin password, but never receives the `ADMIN_SECRET` binding. Login compares the password in constant time, applies a separate per-IP rate-limit threshold, and issues a signed, server-expired cookie. HTMX is loaded at a pinned version with a matching SRI hash.
+The dashboard lives under `/admin`. The browser sends the admin password but never receives `ADMIN_SECRET`. Sign-in compares in constant time, has its own per-IP rate limit, and sets a signed cookie the server expires after 24 hours. htmx loads from a CDN with a pinned SRI hash. The page's own script is served from `/admin/app.js`, so the CSP allows no inline or evaluated script.
 
-The dashboard creates, lists, edits, disables, and deletes tokens. Generated or custom plaintext appears only in the creation response. Datetimes are entered and displayed in local time but stored as UTC ISO strings. A blank expiry means no expiry.
+The dashboard creates, lists, edits, disables and deletes tokens, and offers only providers that have a key. New plaintext appears once, with the base URL each client should use. Times are entered and shown in local time and stored in UTC.
 
-Admin mutations use `TokenWriter`; token creation is therefore a Durable Object operation too. Listing and request authorization read KV. The UI shows mutation results immediately rather than waiting for cross-location KV propagation.
+## Tests
 
-## Security boundaries
+`bun run test` runs two vitest projects:
 
-- Provider keys are sent only from the Worker or its Durable Object to the selected provider. Application log statements do not include them.
-- Rejected requests and preflight do not read provider keys.
-- Token hashes protect stored data from immediately becoming usable credentials; provider keys must still be rotated if exposed.
-- Do not deploy on an `*.openai.azure.com` or `*.cognitiveservices.azure.com` hostname because OpenAI clients may switch to Azure authentication.
+- `worker` runs the proxy inside workerd with `wrangler.toml`'s bindings, fake keys and a mocked `fetch`: routing, auth, credential stripping, CORS, rate limits, the geo-block fallback, streaming, WebSockets and the admin API.
+- `clients` starts the real Worker locally in front of one mock upstream, then drives each supported client library (Node and Python) through it, checking the reply, the upstream path, the key slot and that the token never leaves.
 
-## Test coverage
-
-Workerd unit tests cover routing, authorization, credential removal, expiry, CORS, rate limiting, upstream fallback, streaming, and WebSocket behavior. Node and Python compatibility suites run real client libraries against an ephemeral Worker and mock upstream. They verify client configuration and wire behavior without contacting a live provider.
-
-A shared routing slot does not prove that every client configures its base URL, endpoint, transport, or stream correctly. The policy for adding compatibility cases is in [the compatibility learning](learnings/compat-is-the-auth-slot-not-the-sdk.md).
+A client is "tested" only once its real configuration runs through `test/clients/`. One that only shares a credential slot with a tested client is compatible by construction, not proven.

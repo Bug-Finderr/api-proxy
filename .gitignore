@@ -1,33 +1,9 @@
-# dependencies
 node_modules
-
-# output
-out
-dist
-*.tgz
-
-# logs
-logs
-_.log
-report.*.json
-
-# secrets
-.env*
-!.env.example
-
-# wrangler local state / build cache
 .wrangler
+.venv
+__pycache__
+
+# Local secrets; .dev.vars.example lists the names.
+.env*
 .dev.vars*
-
-# playwright artifacts
-.playwright-mcp
-
-# IntelliJ based IDEs
-.idea
-
-# Finder (MacOS) folder config
-.DS_Store
-
-# python venv for the separate-runner compat tests + caches
-.venv/
-__pycache__/
+!.dev.vars.example
