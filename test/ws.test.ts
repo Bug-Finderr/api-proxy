@@ -74,7 +74,8 @@ describe("upgrade routing", () => {
     expect(res.status).toBe(101);
     const [req] = sent;
     expect(req.url).toBe(upstream);
-    expect(req.headers.get(slot)).toBe(value);
+    for (const s of ["authorization", "x-api-key", "x-goog-api-key"])
+      expect(req.headers.get(s)).toBe(s === slot ? value : null);
     expect(credentialSlots(req)).not.toContain(TOKEN);
     expect(req.headers.get("sec-websocket-protocol")).toBe(
       path.startsWith("/v1/realtime") ? "realtime, openai-beta.realtime-v1" : null,

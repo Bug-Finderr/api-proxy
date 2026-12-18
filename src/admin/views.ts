@@ -44,7 +44,7 @@ tr.htmx-request button{opacity:.5}
 .edit:hover{text-decoration:underline dotted}
 td input[type=datetime-local]{width:170px;padding:4px 6px;font-size:12px}
 .danger{color:#f08a8a;border-color:#5c2a2a}
-@media (pointer:coarse){input[type=text],input[type=password],input[type=datetime-local]{font-size:16px;min-height:44px}button,a.ghost{min-height:44px}}
+@media (pointer:coarse){input[type=text],input[type=password],input[type=datetime-local],td input[type=datetime-local]{font-size:16px;min-height:44px}button,a.ghost,.checks label{min-height:44px}.checks{row-gap:0}}
 `;
 
 const page = (body: unknown) =>
