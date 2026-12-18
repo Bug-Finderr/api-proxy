@@ -1,0 +1,2 @@
+# Tests and scripts must never see the real keys in .env.
+env = false
