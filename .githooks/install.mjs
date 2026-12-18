@@ -13,10 +13,11 @@ if (!existing) {
   mkdirSync(dirname(hook), { recursive: true });
   writeFileSync(hook, "#!/bin/sh\n" + run, { flag: "wx", mode: 0o755 });
 } else if (existing.isFile()) {
-  // Keep any local checks added before Lefthook's final command.
+  // Earlier local checks still run, and older worktrees still need Lefthook.
   const script = readFileSync(hook, "utf8");
   const old = '\ncall_lefthook run "pre-commit" "$@"';
-  if (script.includes("call_lefthook()") && script.trimEnd().endsWith(old)) {
-    writeFileSync(hook, script.slice(0, script.lastIndexOf(old) + 1) + run);
+  if (script.includes("call_lefthook()") && script.trimEnd().endsWith(old) && !script.includes(run)) {
+    const at = script.lastIndexOf(old) + 1;
+    writeFileSync(hook, script.slice(0, at) + run + script.slice(at));
   }
 }
