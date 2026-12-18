@@ -68,7 +68,7 @@ bun run test    # workerd unit tests + every supported SDK in test/sdk-compat/
 bun run tidy    # lint, format, typecheck, test
 ```
 
-Bun handles linting, formatting and type checking. Use `bun run test` to run Vitest with Cloudflare’s workerd plugin and the Node and Python SDKs. Tests use fake keys and a mock upstream.
+Tests use fake keys and a mock upstream.
 
 ## Cost
 

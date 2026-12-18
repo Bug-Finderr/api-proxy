@@ -1,2 +1,2 @@
 #!/bin/sh
-bun lint --no-script --staged --fix && bun fmt --staged
+bun run lint --staged && bun fmt --staged
