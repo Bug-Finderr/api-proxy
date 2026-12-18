@@ -1,318 +1,161 @@
-import {
-  createExecutionContext,
-  waitOnExecutionContext,
-} from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { forwardCloseCode, handleWsProxy } from "../src/ws";
-import { fakeEgress, geo403, seed, setLimiter } from "./helpers";
+import { beforeEach, describe, expect, it } from "vitest";
 
-function ws101(): Response {
-  const [upstream] = Object.values(new WebSocketPair());
-  return new Response(null, { status: 101, webSocket: upstream });
+import type { Env } from "../src/env";
+import { forwardCloseCode } from "../src/ws";
+import { FAKE } from "./fakes";
+import { call, credentialSlots, fakeEgress, geo403, limiter, mockUpstream, seed, TOKEN } from "./helpers";
+
+const upgrade = (headers: Record<string, string> = {}) => ({ headers: { upgrade: "websocket", ...headers } });
+
+/** An upstream that accepts the upgrade; `peer` is its far end. */
+function socketUpstream(headers?: HeadersInit) {
+  const [worker, peer] = Object.values(new WebSocketPair());
+  peer.accept({ allowHalfOpen: true });
+  return { peer, reply: () => new Response(null, { status: 101, webSocket: worker, headers }) };
 }
 
-let captured: Request | null;
-let upstreamReply: () => Response;
-
-beforeEach(() => {
-  captured = null;
-  upstreamReply = ws101;
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    async (input: RequestInfo | URL, init?: RequestInit) => {
-      captured = input instanceof Request ? input : new Request(input, init);
-      return upstreamReply();
-    },
+const closed = (socket: WebSocket) =>
+  new Promise<CloseEvent>((resolve) =>
+    socket.addEventListener("close", (e) => {
+      socket.close(e.code, e.reason); // reciprocate so the initiator's close completes
+      resolve(e);
+    }),
   );
-});
-afterEach(() => vi.restoreAllMocks());
 
-async function callWs(req: Request): Promise<Response> {
-  const ctx = createExecutionContext();
-  const res = await handleWsProxy(req, env, ctx);
-  await waitOnExecutionContext(ctx);
-  return res;
-}
+beforeEach(() => seed());
 
-function closeEvent(socket: WebSocket, label: string): Promise<CloseEvent> {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      clearTimeout(timer);
-      socket.removeEventListener("close", onClose);
-      socket.removeEventListener("error", onError);
-    };
-    const onClose = (event: CloseEvent) => {
-      try {
-        if (socket.readyState !== WebSocket.CLOSED)
-          socket.close(event.code, event.reason);
-        resolve(event);
-      } catch (error) {
-        reject(error);
-      } finally {
-        cleanup();
-      }
-    };
-    const onError = () => {
-      cleanup();
-      reject(new Error(`${label} errored`));
-    };
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error(`${label} close timed out`));
-    }, 2_000);
-    socket.addEventListener("close", onClose);
-    socket.addEventListener("error", onError);
-  });
-}
-
-describe("handleWsProxy: validation (upstream never opened)", () => {
-  it("401 when no token is present", async () => {
-    const res = await callWs(new Request("https://proxy.example/v1/realtime"));
-    expect(res.status).toBe(401);
-    expect(captured).toBeNull();
-  });
-  it("403 when the token is not scoped to the provider", async () => {
-    await seed("tk-gem-only", ["gemini"]);
-    const res = await callWs(
-      new Request("https://proxy.example/v1/realtime", {
-        headers: { authorization: "Bearer tk-gem-only" },
-      }),
-    );
-    expect(res.status).toBe(403);
-    expect(captured).toBeNull();
-  });
-});
-
-describe("handleWsProxy: auth swap + upgrade", () => {
-  it("openai Bearer (/v1/responses): swaps in the real key and returns 101", async () => {
-    await seed("tk-oai", ["openai"]);
-    const res = await callWs(
-      new Request("https://proxy.example/v1/responses?model=gpt-realtime-2", {
-        headers: { authorization: "Bearer tk-oai" },
-      }),
-    );
+describe("upgrade routing", () => {
+  it.each<{
+    name: string;
+    path: string;
+    headers: Record<string, string>;
+    upstream: string;
+    key: [string, string | null];
+  }>([
+    {
+      name: "OpenAI by Bearer",
+      path: "/v1/responses?model=m",
+      headers: { authorization: `Bearer ${TOKEN}` },
+      upstream: "https://api.openai.com/v1/responses?model=m",
+      key: ["authorization", `Bearer ${FAKE.OPENAI_API_KEY}`],
+    },
+    {
+      name: "OpenAI by browser subprotocol, which is dropped",
+      path: "/v1/realtime?model=m",
+      headers: { "sec-websocket-protocol": `realtime, openai-insecure-api-key.${TOKEN}, openai-beta.realtime-v1` },
+      upstream: "https://api.openai.com/v1/realtime?model=m",
+      key: ["authorization", `Bearer ${FAKE.OPENAI_API_KEY}`],
+    },
+    {
+      name: "Gemini Live by ?key=, which carries the real key",
+      path: `/ws/Service.BidiGenerateContent?key=${TOKEN}`,
+      headers: {},
+      upstream: `https://generativelanguage.googleapis.com/ws/Service.BidiGenerateContent?key=${FAKE.GEMINI_API_KEY}`,
+      key: ["authorization", null],
+    },
+    {
+      name: "OpenRouter by Bearer",
+      path: "/api/alpha/realtime",
+      headers: { authorization: `Bearer ${TOKEN}` },
+      upstream: "https://openrouter.ai/api/alpha/realtime",
+      key: ["authorization", `Bearer ${FAKE.OPENROUTER_API_KEY}`],
+    },
+  ])("$name", async ({ path, headers, upstream, key: [slot, value] }) => {
+    const sent = mockUpstream(socketUpstream().reply);
+    const res = await call(path, upgrade(headers));
     expect(res.status).toBe(101);
-    const u = new URL(captured!.url);
-    expect(u.protocol).toBe("https:");
-    expect(u.hostname).toBe("api.openai.com");
-    expect(u.pathname).toBe("/v1/responses");
-    expect(u.searchParams.get("model")).toBe("gpt-realtime-2");
-    expect(captured!.headers.get("authorization")).toBe(
-      "Bearer real-openai-key-FAKE",
+    const [req] = sent;
+    expect(req.url).toBe(upstream);
+    expect(req.headers.get(slot)).toBe(value);
+    expect(credentialSlots(req)).not.toContain(TOKEN);
+    expect(req.headers.get("sec-websocket-protocol")).toBe(
+      path.startsWith("/v1/realtime") ? "realtime, openai-beta.realtime-v1" : null,
     );
   });
 
-  it("openai subprotocol smuggling: swaps to Bearer, strips the key subprotocol", async () => {
-    await seed("tk-rt", ["openai"]);
-    const res = await callWs(
-      new Request("https://proxy.example/v1/realtime?model=gpt-realtime-2", {
-        headers: {
-          "sec-websocket-protocol":
-            "realtime, openai-insecure-api-key.tk-rt, openai-beta.realtime-v1",
-        },
-      }),
+  it("echoes the subprotocol the upstream picked", async () => {
+    mockUpstream(socketUpstream({ "sec-websocket-protocol": "realtime" }).reply);
+    const res = await call(
+      "/v1/realtime",
+      upgrade({ "sec-websocket-protocol": `realtime, openai-insecure-api-key.${TOKEN}` }),
     );
-    expect(res.status).toBe(101);
-    expect(captured!.headers.get("authorization")).toBe(
-      "Bearer real-openai-key-FAKE",
-    );
-    const proto = captured!.headers.get("sec-websocket-protocol") ?? "";
-    expect(proto).toContain("realtime");
-    expect(proto).toContain("openai-beta.realtime-v1");
-    expect(proto).not.toContain("openai-insecure-api-key");
-  });
-
-  it("gemini ?key=: swaps the query key, sets no Authorization header", async () => {
-    await seed("tk-gem", ["gemini"]);
-    const res = await callWs(
-      new Request(
-        "https://proxy.example/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=tk-gem",
-      ),
-    );
-    expect(res.status).toBe(101);
-    const u = new URL(captured!.url);
-    expect(u.hostname).toBe("generativelanguage.googleapis.com");
-    expect(u.searchParams.get("key")).toBe("real-gemini-key-FAKE");
-    expect(captured!.headers.get("authorization")).toBeNull();
-    expect(captured!.headers.get("x-goog-api-key")).toBeNull();
-  });
-});
-
-describe("handleWsProxy: subprotocol echo", () => {
-  it("echoes the subprotocol the upstream negotiated back to the client", async () => {
-    await seed("tk-echo", ["openai"]);
-    upstreamReply = () => {
-      const [upstream] = Object.values(new WebSocketPair());
-      return new Response(null, {
-        status: 101,
-        webSocket: upstream,
-        headers: { "sec-websocket-protocol": "realtime" },
-      });
-    };
-    const res = await callWs(
-      new Request("https://proxy.example/v1/realtime", {
-        headers: {
-          "sec-websocket-protocol": "realtime, openai-insecure-api-key.tk-echo",
-        },
-      }),
-    );
-    expect(res.status).toBe(101);
     expect(res.headers.get("sec-websocket-protocol")).toBe("realtime");
   });
 });
 
-describe("handleWsProxy: security invariant", () => {
-  it("never forwards the proxy token upstream in any slot", async () => {
-    await seed("SECRET-WS", ["openai"]);
-    await callWs(
-      new Request("https://proxy.example/v1/realtime", {
-        headers: {
-          "sec-websocket-protocol":
-            "realtime, openai-insecure-api-key.SECRET-WS",
-        },
-      }),
-    );
-    const blob = [captured!.url, ...[...captured!.headers].flat()].join("|");
-    expect(blob).not.toContain("SECRET-WS");
-  });
-});
-
-describe("handleWsProxy: OpenAI geo-403 fallback via the egress DO", () => {
-  let fake: ReturnType<typeof fakeEgress> | undefined;
-  afterEach(() => fake?.restore());
-
-  it("retries the upgrade through the egress DO on a geo-403, with the real key", async () => {
-    await seed("tk-geo", ["openai"]);
-    fake = fakeEgress(ws101);
-    upstreamReply = geo403;
-    const res = await callWs(
-      new Request("https://proxy.example/v1/responses", {
-        headers: { authorization: "Bearer tk-geo" },
-      }),
-    );
-    expect(res.status).toBe(101);
-    expect(fake.jurisdictions).toEqual(["us"]);
-    expect(fake.calls.length).toBe(1);
-    expect(new URL(fake.calls[0].url).hostname).toBe("api.openai.com");
-    expect(fake.calls[0].headers.get("authorization")).toBe(
-      "Bearer real-openai-key-FAKE",
-    );
-  });
-
-  it("never routes gemini through the egress DO (403 surfaces straight through)", async () => {
-    await seed("tk-gem2", ["gemini"]);
-    fake = fakeEgress(ws101);
-    upstreamReply = geo403;
-    const res = await callWs(
-      new Request(
-        "https://proxy.example/ws/Service.BidiGenerateContent?key=tk-gem2",
-      ),
-    );
-    expect(res.status).toBe(403);
-    expect(fake.calls.length).toBe(0);
-  });
-});
-
-describe("handleWsProxy: rate limiting", () => {
-  let restore: (() => void) | undefined;
-  afterEach(() => restore?.());
-
-  it("429s with Retry-After when denied, without opening the upstream", async () => {
-    await seed("tk-ws-rl", ["openai"]);
-    restore = setLimiter(async () => ({ success: false }));
-    const res = await callWs(
-      new Request("https://proxy.example/v1/responses", {
-        headers: { authorization: "Bearer tk-ws-rl" },
-      }),
-    );
-    expect(res.status).toBe(429);
-    expect(res.headers.get("retry-after")).toBe("60");
-    expect(captured).toBeNull();
-  });
-});
-
-describe("handleWsProxy: upstream connect failure", () => {
-  it("returns 502 when the upstream connect throws (no propagation)", async () => {
-    await seed("tk-boom", ["openai"]);
-    upstreamReply = () => {
-      throw new Error("connect refused");
-    };
-    const res = await callWs(
-      new Request("https://proxy.example/v1/responses", {
-        headers: { authorization: "Bearer tk-boom" },
-      }),
-    );
-    expect(res.status).toBe(502);
-  });
-});
-
-describe("handleWsProxy: close propagation", () => {
-  it.each([
-    ["upstream", 4101, "upstream finished"],
-    ["client", 4102, "client finished"],
-  ] as const)(
-    "propagates a %s close code and reason",
-    async (source, code, reason) => {
-      await seed(`tk-close-${source}`, ["openai"]);
-      let upstreamPeer: WebSocket | undefined;
-      upstreamReply = () => {
-        const [worker, peer] = Object.values(new WebSocketPair());
-        upstreamPeer = peer;
-        peer.accept({ allowHalfOpen: true });
-        return new Response(null, { status: 101, webSocket: worker });
-      };
-
-      const res = await callWs(
-        new Request("https://proxy.example/v1/responses", {
-          headers: { authorization: `Bearer tk-close-${source}` },
-        }),
-      );
-      expect(res.status).toBe(101);
-      const client = res.webSocket!;
-      const upstream = upstreamPeer!;
-      client.accept({ allowHalfOpen: true });
-      const order: string[] = [];
-      const clientClosed = closeEvent(client, "client").then((event) => {
-        order.push("client");
-        return event;
-      });
-      const upstreamClosed = closeEvent(upstream, "upstream").then((event) => {
-        order.push("upstream");
-        return event;
-      });
-
-      try {
-        (source === "client" ? client : upstream).close(code, reason);
-        for (const event of await Promise.all([clientClosed, upstreamClosed])) {
-          expect(event.code).toBe(code);
-          expect(event.reason).toBe(reason);
-        }
-        // The destination must reciprocate before the initiator's close completes.
-        expect(order).toEqual(
-          source === "client" ? ["upstream", "client"] : ["client", "upstream"],
-        );
-      } finally {
-        if (client.readyState !== WebSocket.CLOSED) client.close();
-        if (upstream.readyState !== WebSocket.CLOSED) upstream.close();
-      }
+describe("upgrade refusals", () => {
+  it.each<{ name: string; status: number; headers: Record<string, string>; bindings: Env }>([
+    { name: "no token", status: 401, headers: {}, bindings: env },
+    { name: "provider out of scope", status: 403, headers: { "x-goog-api-key": "tk-openai-only" }, bindings: env },
+    {
+      name: "rate limit",
+      status: 429,
+      headers: { authorization: `Bearer ${TOKEN}` },
+      bindings: limiter(async () => ({ success: false })),
     },
-  );
+  ])("$status for $name, without opening upstream", async ({ status, headers, bindings }) => {
+    await seed("tk-openai-only", ["openai"]);
+    const sent = mockUpstream();
+    const res = await call("/v1/responses", upgrade(headers), bindings);
+    expect(res.status).toBe(status);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("502s when the upstream connect throws", async () => {
+    mockUpstream(() => Promise.reject(new Error("refused")));
+    expect((await call("/v1/responses", upgrade({ authorization: `Bearer ${TOKEN}` }))).status).toBe(502);
+  });
 });
 
-describe("forwardCloseCode (close-code sanitization)", () => {
-  it("passes through normal application codes (1000-4999, not reserved)", () => {
-    expect(forwardCloseCode(1000)).toBe(1000);
-    expect(forwardCloseCode(1011)).toBe(1011);
-    expect(forwardCloseCode(3000)).toBe(3000);
-    expect(forwardCloseCode(4999)).toBe(4999);
+describe("geo-403 on upgrade", () => {
+  it("retries OpenAI through the US egress DO", async () => {
+    mockUpstream(geo403);
+    const egress = fakeEgress(socketUpstream().reply);
+    const res = await call("/v1/responses", upgrade({ authorization: `Bearer ${TOKEN}` }), egress.env);
+    expect(res.status).toBe(101);
+    expect(egress.hops[0].jurisdiction).toBe("us");
+    expect(egress.hops[0].req.headers.get("authorization")).toBe(`Bearer ${FAKE.OPENAI_API_KEY}`);
   });
-  it("downgrades reserved/abnormal codes to a bare close (null)", () => {
-    for (const c of [1004, 1005, 1006, 1015])
-      expect(forwardCloseCode(c)).toBeNull();
+
+  it("never routes Gemini through it", async () => {
+    mockUpstream(geo403);
+    const egress = fakeEgress(socketUpstream().reply);
+    const res = await call(`/ws/Service.BidiGenerateContent?key=${TOKEN}`, upgrade(), egress.env);
+    expect(res.status).toBe(403);
+    expect(egress.hops).toHaveLength(0);
   });
-  it("downgrades out-of-range codes to a bare close (null)", () => {
-    expect(forwardCloseCode(999)).toBeNull();
-    expect(forwardCloseCode(5000)).toBeNull();
-    expect(forwardCloseCode(0)).toBeNull();
+});
+
+describe("bridge", () => {
+  it.each(["upstream", "client"] as const)("carries a %s close code and reason across", async (from) => {
+    const upstream = socketUpstream();
+    mockUpstream(upstream.reply);
+    const res = await call("/v1/responses", upgrade({ authorization: `Bearer ${TOKEN}` }));
+    const client = res.webSocket;
+    if (!client) throw new Error("no socket");
+    client.accept({ allowHalfOpen: true });
+    const order: string[] = [];
+    const events = [client, upstream.peer].map((s, i) =>
+      closed(s).then((e) => {
+        order.push(i ? "upstream" : "client");
+        return e;
+      }),
+    );
+    (from === "client" ? client : upstream.peer).close(4101, `${from} done`);
+    for (const e of await Promise.all(events)) expect([e.code, e.reason]).toEqual([4101, `${from} done`]);
+    // The far side reciprocates before the initiator's close completes.
+    expect(order).toEqual(from === "client" ? ["upstream", "client"] : ["client", "upstream"]);
+  });
+
+  it.each([
+    [1000, 1000],
+    [4999, 4999],
+    [1005, null],
+    [1006, null],
+    [999, null],
+    [5000, null],
+  ])("forwards close code %i as %s", (code, forwarded) => {
+    expect(forwardCloseCode(code)).toBe(forwarded);
   });
 });

@@ -1,7 +1,7 @@
-/// <reference types="@cloudflare/vitest-pool-workers/types" />
-import type { Env as WorkerEnv } from "../src/types";
+/// <reference types="@cloudflare/vitest-plugin/types" />
+import type { Env as WorkerEnv } from "../src/env";
 
-// `env` from cloudflare:workers is typed as Cloudflare.Env; make it carry our bindings.
+// Types `env` from cloudflare:workers with this Worker's bindings.
 declare global {
   namespace Cloudflare {
     interface Env extends WorkerEnv {}
