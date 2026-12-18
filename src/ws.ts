@@ -1,6 +1,6 @@
 import { authorize, reject } from "./auth";
 import type { Env } from "./env";
-import { fetchUpstream, identify, type Route, toUpstream } from "./providers";
+import { fetchUpstream, identify, toUpstream } from "./providers";
 import { touchLastUsed } from "./tokens";
 
 // Browsers cannot set WebSocket headers, so OpenAI's browser clients send the key as a subprotocol.
@@ -15,8 +15,7 @@ export async function handleWsProxy(req: Request, env: Env, ctx: ExecutionContex
   const url = new URL(req.url);
   const offered = (req.headers.get("sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
   const smuggled = offered.find((p) => p.startsWith(KEY_PROTOCOL))?.slice(KEY_PROTOCOL.length);
-  const route: Route | null =
-    identify(req, url) ?? (smuggled ? { provider: "openai", token: smuggled, slot: "authorization" } : null);
+  const route = identify(req, url, smuggled);
   if (!route) return reject(401, "missing token");
   const auth = await authorize(env, route);
   if (auth instanceof Response) return auth;

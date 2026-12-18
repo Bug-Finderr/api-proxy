@@ -21,10 +21,13 @@ export interface Route {
   slot: "authorization" | "x-api-key" | "x-goog-api-key";
 }
 
-/** Infer the provider from the path and credential headers the client already uses. */
-export function identify(req: Request, url: URL): Route | null {
+/**
+ * Infer the provider from the path and credential headers the client already uses. `bearerElsewhere` is a
+ * Bearer-equivalent token carried outside the headers (OpenAI's browser WebSocket subprotocol).
+ */
+export function identify(req: Request, url: URL, bearerElsewhere?: string): Route | null {
   const h = req.headers;
-  const bearer = /^Bearer\s+(.+)$/i.exec(h.get("authorization") ?? "")?.[1]?.trim();
+  const bearer = /^Bearer\s+(.+)$/i.exec(h.get("authorization") ?? "")?.[1]?.trim() || bearerElsewhere;
   const apiKey = h.get("x-api-key");
   const route = (provider: Provider, token: string | null | undefined, slot: Route["slot"]) =>
     token ? { provider, token, slot } : null;

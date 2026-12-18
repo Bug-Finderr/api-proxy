@@ -55,6 +55,13 @@ describe("upgrade routing", () => {
       key: ["authorization", null],
     },
     {
+      name: "OpenRouter by browser subprotocol",
+      path: "/api/alpha/realtime",
+      headers: { "sec-websocket-protocol": `openai-insecure-api-key.${TOKEN}` },
+      upstream: "https://openrouter.ai/api/alpha/realtime",
+      key: ["authorization", `Bearer ${FAKE.OPENROUTER_API_KEY}`],
+    },
+    {
       name: "OpenRouter by Bearer",
       path: "/api/alpha/realtime",
       headers: { authorization: `Bearer ${TOKEN}` },
