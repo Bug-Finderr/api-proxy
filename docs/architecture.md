@@ -1,6 +1,6 @@
 # Architecture
 
-`api-proxy` is one Cloudflare Worker in front of OpenAI, Anthropic, Google Gemini and OpenRouter. It serves HTTP, WebSocket upgrades and the admin dashboard. [learnings/](learnings/) keeps the evidence and reasons behind the choices below.
+`api-proxy` is one Cloudflare Worker in front of OpenAI, Anthropic, Google Gemini and OpenRouter. It serves HTTP, WebSocket upgrades and the admin dashboard. [learnings/](learnings/) keeps the evidence and reasons behind the choices below. [`_legacy/v1/`](../_legacy/v1/) is historical reference only.
 
 ## Invariants
 
