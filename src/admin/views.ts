@@ -24,16 +24,16 @@ input[type=text],input[type=password],input[type=datetime-local]{width:100%;back
 button{background:#5b5bd6;color:#fff;border:1px solid transparent;border-radius:8px;padding:5px 10px;font:inherit;font-weight:600;cursor:pointer}
 .bar{display:flex;justify-content:space-between;align-items:center;margin:0 0 20px}
 .bar h1{margin:0}
-button.ghost,a.ghost{background:transparent;border:1px solid #2a2a36;border-radius:8px;color:#cfcfd6;padding:5px 10px;font:inherit;font-weight:500;display:inline-block;text-decoration:none;cursor:pointer}
+button.ghost,a.ghost{background:transparent;border:1px solid #2a2a36;border-radius:8px;color:#cfcfd6;padding:5px 10px;font:inherit;font-weight:500;display:inline-flex;align-items:center;text-decoration:none;cursor:pointer}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse}
-th{text-align:left;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#73737f;padding:0 8px 10px;font-weight:600}
+th{text-align:left;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#8e8e9a;padding:0 8px 10px;font-weight:600;white-space:nowrap}
 td{padding:10px 8px;border-top:1px solid #20202a;vertical-align:middle}
 .mono{font-family:ui-monospace,monospace}
 .pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;margin-right:4px}
 .openai{background:#0c3b2e;color:#74e0bb}.anthropic{background:#3a2740;color:#d6a6ec}.gemini{background:#10325c;color:#86b7f5}.openrouter{background:#2a2a3a;color:#c4c4f2}
-.muted{color:#73737f}
-.disabled{opacity:.5}
+.muted{color:#8e8e9a}
+.disabled td{color:#8e8e9a}.disabled .pill{filter:grayscale(1)}
 tr.empty:not(:only-child){display:none}
 .notice{background:#0c2e1f;border:1px solid #1c5c3e;border-radius:8px;padding:12px;margin:0 0 14px}
 .notice code{display:block;background:#04140c;padding:8px 10px;border-radius:6px;margin-top:6px;word-break:break-all}
@@ -44,6 +44,7 @@ tr.htmx-request button{opacity:.5}
 .edit:hover{text-decoration:underline dotted}
 td input[type=datetime-local]{width:170px;padding:4px 6px;font-size:12px}
 .danger{color:#f08a8a;border-color:#5c2a2a}
+@media (pointer:coarse){input[type=text],input[type=password],input[type=datetime-local]{font-size:16px;min-height:44px}button,a.ghost{min-height:44px}}
 `;
 
 const page = (body: unknown) =>
@@ -65,22 +66,22 @@ const page = (body: unknown) =>
       </body>
     </html>`;
 
-// Display name, and the base URL (relative to the proxy origin) each kind of client takes.
+// Display name, and the base URL (relative to the proxy origin) for each kind of client.
 const PROVIDER_UI: Record<Provider, { name: string; urls: [client: string, path: string][] }> = {
-  openai: { name: "OpenAI", urls: [["OpenAI SDK", "/v1"]] },
-  anthropic: { name: "Anthropic", urls: [["Anthropic SDK", ""]] },
+  openai: { name: "OpenAI", urls: [["OpenAI", "/v1"]] },
+  anthropic: { name: "Anthropic", urls: [["Anthropic", ""]] },
   gemini: {
     name: "Gemini",
     urls: [
-      ["Gemini SDK", ""],
-      ["OpenAI SDK", "/v1beta/openai"],
+      ["Gemini", ""],
+      ["Gemini, OpenAI SDK", "/v1beta/openai"],
     ],
   },
   openrouter: {
     name: "OpenRouter",
     urls: [
-      ["OpenAI SDK", "/api/v1"],
-      ["Anthropic SDK", "/api"],
+      ["OpenRouter, OpenAI SDK", "/api/v1"],
+      ["OpenRouter, Anthropic SDK", "/api"],
     ],
   },
 };
