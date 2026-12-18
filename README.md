@@ -37,7 +37,7 @@ A socket is checked when it connects; revoking a token stops new connections, no
 
 ## Set up
 
-Needs [Bun](https://bun.sh) and Node 26+.
+Needs [Bun 1.5+](https://bun.com) and Node 26+.
 
 ```bash
 bun install
@@ -68,7 +68,7 @@ bun run test    # workerd unit tests + every supported SDK in test/sdk-compat/
 bun run tidy    # lint, format, typecheck, test
 ```
 
-Tests use fake keys and a mock upstream, never a live provider.
+Tests use fake keys and a mock upstream.
 
 ## Cost
 
