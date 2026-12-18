@@ -1,6 +1,6 @@
 # api-proxy
 
-https://github.com/user-attachments/assets/5af0e800-cfd4-4e52-aab1-5ecea1077b6c
+https://github.com/user-attachments/assets/197eda58-1474-4738-a151-8bef1e190a9c
 
 A Cloudflare Worker that puts OpenAI, Anthropic, Google Gemini and OpenRouter behind revocable proxy tokens. Clients keep their usual SDK and change only the base URL and key; the Worker checks the token and swaps in the real provider key, which clients never see.
 
