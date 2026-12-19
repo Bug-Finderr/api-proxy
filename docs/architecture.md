@@ -68,7 +68,7 @@ KV changes can take a minute or more to reach other locations. To cut access eve
 
 The dashboard lives under `/admin`. The browser sends the admin password but never receives `ADMIN_SECRET`. Sign-in compares in constant time, has its own per-IP rate limit, and sets a signed cookie the server expires after 24 hours. htmx loads from a CDN with a pinned SRI hash. The page's own script is served from `/admin/app.js`, so the CSP allows no inline or evaluated script.
 
-The dashboard creates, lists, edits, disables and deletes tokens, and offers only providers that have a key. New plaintext appears once, with the base URL each client should use. Times are entered and shown in local time and stored in UTC.
+The dashboard creates, lists, edits, disables and deletes tokens, and offers only providers that have a key. New plaintext appears once, with the base URL each client should use. Expiry is picked as a local date that ends at 23:59 and is stored in UTC.
 
 ## Tests
 

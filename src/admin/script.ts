@@ -1,80 +1,271 @@
 // Dashboard behaviour, served from /admin/app.js so the CSP needs no 'unsafe-eval' for hx-on handlers.
 export const SCRIPT = `
 const $ = (selector) => document.querySelector(selector);
-const flash = (text) => { const f = $("#flash"); if (f) f.textContent = text; };
-const localInput = (iso) => {
-  const d = new Date(iso);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+const pad = (n) => String(n).padStart(2, "0");
+const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
+const ymd = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+const endOfDay = (date) => {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(y, m - 1, d, 23, 59).toISOString();
+};
+// lastUsed is stamped at most once a day, so it reads in whole days, then months and years.
+const dayNumber = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5;
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const ago = (d) => {
+  const days = Math.max(0, dayNumber(new Date()) - dayNumber(d));
+  const text = days < 30 ? relative.format(-days, "day")
+    : days < 365 ? relative.format(-Math.floor(days / 30), "month")
+    : relative.format(-Math.floor(days / 365), "year");
+  return text[0].toUpperCase() + text.slice(1);
 };
 
-document.addEventListener("htmx:responseError", (e) => {
-  const x = e.detail.xhr;
-  if ($("#login-error")) $("#login-error").textContent = x.responseText || "login failed";
-  else if (x.status === 401) location.href = "/admin";
-  else flash(x.responseText || "request failed (" + x.status + ")");
-});
-document.addEventListener("htmx:sendError", () => flash("network error - proxy unreachable"));
-document.addEventListener("htmx:afterRequest", (e) => {
-  if (!e.detail.successful) return;
-  if (e.detail.requestConfig.verb !== "get") flash("");
-  if (e.detail.elt.matches("form#add")) e.detail.elt.reset();
-});
-document.addEventListener("htmx:afterSettle", () => {
-  for (const t of document.querySelectorAll("time[datetime]"))
-    t.textContent = new Date(t.dateTime).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-});
-// Datetime inputs hold local time; the server stores UTC.
-document.addEventListener("htmx:configRequest", (e) => {
-  const p = e.detail.parameters;
-  if (p.expiresAt) p.expiresAt = new Date(p.expiresAt).toISOString();
+const busyButton = (elt) => (elt.matches("form") ? elt.querySelector("[data-busy]") : elt.matches("[data-busy]") ? elt : null);
+const markBusy = (elt) => {
+  const button = busyButton(elt);
+  if (!button) return;
+  button.dataset.idle = button.textContent;
+  button.textContent = button.dataset.busy;
+};
+const markIdle = (button) => {
+  button.textContent = button.dataset.idle;
+  delete button.dataset.idle;
+};
+const rowOf = (elt) => elt.closest("#rows > tr[id]");
+const clearStrip = (row) => { if (row.nextElementSibling?.matches("tr.strip")) row.nextElementSibling.remove(); };
+const strip = (row, kind, text, actions = []) => {
+  clearStrip(row);
+  const tr = document.createElement("tr");
+  const box = document.createElement("div");
+  const message = document.createElement("span");
+  const buttons = document.createElement("span");
+  tr.className = "strip " + kind;
+  box.className = "strip-in";
+  message.textContent = text;
+  if (kind === "error") message.setAttribute("role", "alert");
+  for (const [label, style, run] of actions) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = style;
+    b.textContent = label;
+    b.addEventListener("click", () => { tr.remove(); run(); });
+    buttons.append(b);
+  }
+  box.append(message, buttons);
+  const cell = tr.insertCell();
+  cell.colSpan = 7;
+  cell.append(box);
+  row.after(tr);
+  return tr;
+};
+const FIELDS = { label: "#label", token: "#token", providers: ".checks", expiry: "#expiresOn" };
+const showError = (elt, text, field) => {
+  const row = rowOf(elt);
+  if (row) return void strip(row, "error", text);
+  const form = elt.closest("#add");
+  if (form) {
+    $("#add-error").textContent = text;
+    const at = FIELDS[field] && form.querySelector(FIELDS[field]);
+    if (at) {
+      at.setAttribute("aria-invalid", "true");
+      if (at.matches("input")) at.focus();
+    }
+    return;
+  }
+  if ($("#login-error")) {
+    $("#login-error").textContent = text;
+    if (field === "password") $("#password").setAttribute("aria-invalid", "true");
+  } else $("#list-error").textContent = text;
+};
+
+const abortList = () => htmx.trigger("#tokens", "htmx:abort");
+// One edit per row at a time; later ones wait here by row id. Bookkeeping follows each XHR, not
+// htmx events, because events from a replaced row never reach the document.
+const waiting = new Map();
+const send = (id, [verb, path, values]) => {
+  const row = document.getElementById(id);
+  if (row) htmx.ajax(verb, path, { source: row, target: row, swap: "outerHTML", values });
+};
+// KV list() can lag a minute behind an add, so a new row is put back after list refreshes for a while.
+const fresh = new Map();
+
+// A row edit cancels an in-flight list refresh first, so the refresh can't replace the row under it.
+// A double-click's second click is dropped: after a fast reply it would land on Enable and undo the Disable.
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#rows [hx-put], #rows [hx-delete]")) return;
+  if (e.detail > 1) return void e.stopPropagation();
+  abortList();
+}, true);
+document.addEventListener("htmx:confirm", (e) => {
+  const elt = e.detail.elt;
+  const row = rowOf(elt);
+  // A button whose request is still pending ignores further clicks, and so does a row being deleted.
+  if (busyButton(elt)?.dataset.idle || row?.querySelector(".danger[data-idle]")) return void e.preventDefault();
+  // send() issues from the row itself, so its queued edit goes straight out.
+  if (row && row !== elt && waiting.has(row.id) && !e.detail.question) {
+    e.preventDefault();
+    const values = elt.matches("input") ? { expiresAt: elt.value } : JSON.parse(elt.getAttribute("hx-vals"));
+    waiting.get(row.id).push([e.detail.verb, e.detail.path, values]);
+    markBusy(elt);
+    return;
+  }
+  if (!e.detail.question) return;
+  e.preventDefault();
+  const id = row.id;
+  const request = ["delete", e.detail.path, {}];
+  const tr = strip(row, "confirm", e.detail.question + " This can't be undone.", [
+    ["Keep", "ghost", () => document.getElementById(id)?.querySelector(".danger").focus()],
+    ["Delete", "danger", () => {
+      if (waiting.has(id)) waiting.get(id).push(request);
+      else if (elt.isConnected) e.detail.issueRequest(true);
+      else send(id, request);
+    }],
+  ]);
+  tr.querySelector("button").focus();
 });
 
-document.addEventListener("click", (e) => {
-  const code = e.target.closest("code.copy");
-  if (code)
-    navigator.clipboard.writeText(code.textContent).then(() => {
-      code.classList.add("copied");
-      setTimeout(() => code.classList.remove("copied"), 1000);
+document.addEventListener("htmx:configRequest", (e) => {
+  const p = e.detail.parameters;
+  if (p.expiresIn !== undefined) {
+    const preset = p.expiresIn;
+    if (preset === "date" && !p.expiresOn) {
+      e.preventDefault();
+      return showError(e.detail.elt, "Pick an expiry date.", "expiry");
+    }
+    p.expiresAt = preset === "date" ? endOfDay(p.expiresOn)
+      : preset ? endOfDay(ymd(inDays(Number(preset)))) : "";
+    delete p.expiresIn;
+    delete p.expiresOn;
+  } else if (/^\\d{4}-\\d{2}-\\d{2}$/.test(p.expiresAt ?? "")) p.expiresAt = endOfDay(p.expiresAt);
+});
+
+document.addEventListener("htmx:beforeRequest", (e) => {
+  const { elt, xhr, requestConfig } = e.detail;
+  const row = rowOf(elt);
+  // A queued delete goes out from the row itself, so its button is marked here.
+  markBusy(elt === row && requestConfig.verb === "delete" ? row.querySelector("[hx-delete]") : elt);
+  if (row) {
+    const id = row.id;
+    clearStrip(row);
+    if (!waiting.has(id)) waiting.set(id, []);
+    xhr.addEventListener("loadend", () => {
+      const ok = xhr.status === 200;
+      if (ok && requestConfig.verb === "delete") fresh.delete(id);
+      // A failed edit drops the queue so its error stays in view; a deleted row has nothing left to edit.
+      const next = ok && waiting.get(id)?.shift();
+      if (next && document.getElementById(id)) return send(id, next);
+      waiting.delete(id);
+      for (const b of document.getElementById(id)?.querySelectorAll("[data-idle]") ?? []) markIdle(b);
     });
-  const open = $("#rows .editing");
-  if (open && !open.parentElement.contains(e.target)) open.dispatchEvent(new Event("focusout", { bubbles: true }));
-  const edit = e.target.closest("button.edit");
-  if (!edit) return;
-  htmx.trigger("#tokens", "htmx:abort"); // an in-flight poll must not swap the row away mid-edit
-  const input = edit.nextElementSibling;
-  edit.style.display = "none";
-  input.style.display = "";
+  }
+  if (elt.matches("form")) {
+    elt.querySelector(".err").textContent = "";
+    for (const field of elt.querySelectorAll("[aria-invalid]")) field.removeAttribute("aria-invalid");
+  }
+});
+document.addEventListener("htmx:beforeSwap", (e) => {
+  if (e.detail.target.id !== "created" || e.detail.xhr.status !== 200) return;
+  const doc = new DOMParser().parseFromString(e.detail.serverResponse, "text/html");
+  const tr = doc.querySelector("template").content.querySelector("tr[id]");
+  if (document.getElementById(tr.id)) return;
+  tr.classList.remove("new");
+  fresh.set(tr.id, { html: tr.outerHTML, at: Date.now() });
+});
+// A refresh may already show the new token, perhaps edited since; that copy stays.
+document.addEventListener("htmx:oobBeforeSwap", (e) => {
+  const tr = e.detail.fragment.querySelector("tr[id]");
+  if (document.getElementById(tr.id)) e.detail.shouldSwap = false;
+});
+document.addEventListener("htmx:afterRequest", (e) => {
+  const elt = e.detail.elt;
+  const button = busyButton(elt);
+  if (button?.dataset.idle) markIdle(button);
+  if (!e.detail.successful) return;
+  if (elt.matches("#add")) elt.reset();
+  if (elt.matches("#tokens")) $("#list-error").textContent = "";
+});
+document.addEventListener("htmx:responseError", (e) => {
+  const x = e.detail.xhr;
+  if (x.status === 401 && !$("#login-error")) return void (location.href = "/admin");
+  showError(e.detail.elt, x.responseText || "Something went wrong (" + x.status + ").", x.getResponseHeader("x-field"));
+});
+document.addEventListener("htmx:sendError", (e) =>
+  showError(e.detail.elt, "Couldn't reach the proxy. Check your connection and try again."));
+
+const opened = new Set();
+const setOpen = (row, on) => {
+  row.classList.toggle("open", on);
+  row.querySelector("button.more").setAttribute("aria-expanded", String(on));
+  if (on) opened.add(row.id);
+  else opened.delete(row.id);
+};
+document.addEventListener("htmx:afterSettle", (e) => {
+  const rows = $("#rows");
+  if (rows)
+    for (const [id, f] of fresh) {
+      const row = document.getElementById(id);
+      if (Date.now() - f.at > 90000) fresh.delete(id);
+      else if (!row) {
+        rows.insertAdjacentHTML("afterbegin", f.html);
+        // The copy may hold a busy label from a request that went out before it settled.
+        for (const b of rows.firstElementChild.querySelectorAll("[data-idle]")) markIdle(b);
+        htmx.process(rows.firstElementChild);
+      } else if (e.target === row) f.html = row.outerHTML; // only the server's copy, never an open editor
+    }
+  for (const t of document.querySelectorAll("time.date"))
+    t.textContent = new Date(t.dateTime).toLocaleDateString(undefined, { dateStyle: "medium" });
+  for (const t of document.querySelectorAll("time.ago")) {
+    const d = new Date(t.dateTime);
+    t.textContent = ago(d);
+    t.title = d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+  for (const id of opened) if (document.getElementById(id)) setOpen(document.getElementById(id), true);
+});
+
+const say = (button, text) => {
+  button.textContent = text;
+  button.classList.toggle("copied", text === "Copied");
+  $("#live").textContent = text;
+  clearTimeout(button.timer);
+  button.timer = setTimeout(() => {
+    button.textContent = "Copy";
+    button.classList.remove("copied");
+  }, 2000);
+};
+document.addEventListener("click", (e) => {
+  const copy = e.target.closest("button.copy");
+  if (copy) navigator.clipboard.writeText(copy.dataset.copy).then(() => say(copy, "Copied"), () => say(copy, "Copy failed"));
+  if (e.target.closest("[data-done]")) $("#created").replaceChildren();
+  // On narrow screens each row is one line that opens in place.
+  const row = e.target.closest("button.more, #rows td.name")?.closest("tr");
+  if (row && getComputedStyle(row.querySelector("td.more")).display !== "none") setOpen(row, !row.classList.contains("open"));
+  const when = e.target.closest("button.when");
+  // The row's pending reply would replace an editor opened now, losing the date.
+  if (!when || waiting.has(rowOf(when).id)) return;
+  abortList(); // an in-flight refresh must not swap the row away mid-edit
+  const input = when.nextElementSibling;
+  when.hidden = true;
+  input.hidden = false;
   input.classList.add("editing");
-  input.value = input.dataset.prefill = edit.dataset.iso ? localInput(edit.dataset.iso) : "";
+  input.value = input.dataset.prefill = when.dataset.iso ? ymd(new Date(when.dataset.iso)) : "";
   input.focus();
   input.offsetWidth; // lay the input out so the picker anchors to it
   try { input.showPicker(); } catch {}
 });
-
-// The picker's Today button fills the current time; snap it to end of day and keep the picker open.
-document.addEventListener("input", (e) => {
-  const t = e.target;
-  if (t.type !== "datetime-local" || t.value.slice(11) !== new Date().toTimeString().slice(0, 5)) return;
-  t.value = t.value.slice(0, 11) + "23:59";
-  t.dataset.snap = "1";
-  t.blur();
-  try { t.showPicker(); } catch {}
-});
-
 document.addEventListener("focusout", (e) => {
   const t = e.target;
-  if (!t.matches("#rows input[type=datetime-local]")) return;
-  if (t.dataset.snap) {
-    delete t.dataset.snap;
-    return;
-  }
-  if (t.value !== t.dataset.prefill) htmx.trigger(t, "commit");
+  if (!t.matches("#rows input.editing")) return;
+  if (t.validity.badInput) strip(rowOf(t), "error", "Expiry unchanged: finish the date, or clear it to remove the expiry.");
+  else if (t.value !== t.dataset.prefill) htmx.trigger(t, "commit");
   t.classList.remove("editing");
-  t.style.display = "none";
-  t.previousElementSibling.style.display = "";
+  t.hidden = true;
+  t.previousElementSibling.hidden = false;
+});
+document.addEventListener("input", (e) => {
+  e.target.closest("[aria-invalid]")?.removeAttribute("aria-invalid");
 });
 
 setInterval(() => {
-  if (document.visibilityState === "visible" && !$(".editing") && $("#tokens")) htmx.trigger("#tokens", "poll");
+  if (document.visibilityState === "visible" && !waiting.size && !$(".editing, tr.confirm") && $("#tokens"))
+    htmx.trigger("#tokens", "poll");
 }, 120000);
 `;
