@@ -4,7 +4,7 @@ import { secureHeaders } from "hono/secure-headers";
 import { timingSafeEqual } from "hono/utils/buffer";
 
 import type { Env } from "../env";
-import { isProvider, PROVIDER_IDS, PROVIDERS, type Provider } from "../providers";
+import { isProvider, type Provider, PROVIDER_IDS, PROVIDERS } from "../providers";
 import { listTokens, luKey, mintToken, sha256hex, type TokenPatch } from "../tokens";
 import { SCRIPT } from "./script";
 import { createdNotice, dashboardPage, HTMX, loginPage, tokenRow, tokenTable } from "./views";
