@@ -81,6 +81,19 @@ export async function touchLastUsed(kv: KVNamespace, hash: string): Promise<void
   }
 }
 
+// KV refuses a second write to one key within a second (429), as two quick edits to a token do;
+// Cloudflare's advice is to retry with backoff.
+export async function kvWrite(write: () => Promise<void>): Promise<void> {
+  for (let wait = 1000; ; wait *= 2) {
+    try {
+      return await write();
+    } catch (err) {
+      if (wait > 4000 || !String(err).includes("429")) throw err;
+      await scheduler.wait(wait);
+    }
+  }
+}
+
 // KV has no atomic read-modify-write and no read-your-write guarantee, so admin mutations are
 // serialized through one DO per hash whose own storage is the merge base. KV is written through
 // for the proxy's reads and never merged from once this DO has state (a stale KV echo once
@@ -98,7 +111,7 @@ export class TokenWriter extends DurableObject<Env> {
     return this.run(async () => {
       await this.ctx.storage.delete("deleted");
       await this.ctx.storage.put("meta", meta);
-      await this.env.TOKENS.put(hash, JSON.stringify(meta));
+      await kvWrite(() => this.env.TOKENS.put(hash, JSON.stringify(meta)));
     });
   }
 
@@ -113,7 +126,7 @@ export class TokenWriter extends DurableObject<Env> {
       const updated = { ...base, ...patch };
       await this.ctx.storage.put("meta", updated);
       try {
-        await this.env.TOKENS.put(hash, JSON.stringify(updated));
+        await kvWrite(() => this.env.TOKENS.put(hash, JSON.stringify(updated)));
       } catch (err) {
         // Keep the merge base honest: a failed KV write must not replay later.
         await this.ctx.storage.put("meta", base);
@@ -126,7 +139,7 @@ export class TokenWriter extends DurableObject<Env> {
   remove(hash: string): Promise<void> {
     return this.run(async () => {
       // KV first: if it throws, nothing is tombstoned and a retry starts clean.
-      await Promise.all([this.env.TOKENS.delete(hash), this.env.TOKENS.delete(luKey(hash))]);
+      await Promise.all([kvWrite(() => this.env.TOKENS.delete(hash)), this.env.TOKENS.delete(luKey(hash))]);
       await this.ctx.storage.delete("meta");
       await this.ctx.storage.put("deleted", true);
     });

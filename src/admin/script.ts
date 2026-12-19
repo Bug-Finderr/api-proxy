@@ -1,7 +1,6 @@
 // Dashboard behaviour, served from /admin/app.js so the CSP needs no 'unsafe-eval' for hx-on handlers.
 export const SCRIPT = `
 const $ = (selector) => document.querySelector(selector);
-const live = (text) => { if ($("#live")) $("#live").textContent = text; };
 const pad = (n) => String(n).padStart(2, "0");
 const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
 const ymd = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
@@ -10,7 +9,7 @@ const endOfDay = (date) => {
   const [y, m, d] = date.split("-").map(Number);
   return new Date(y, m - 1, d, 23, 59).toISOString();
 };
-// lastUsed is stamped at most once a day, so it reads in whole days.
+// lastUsed is stamped at most once a day, so it reads in whole days, then months and years.
 const dayNumber = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5;
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 const ago = (d) => {
@@ -22,6 +21,16 @@ const ago = (d) => {
 };
 
 const busyButton = (elt) => (elt.matches("form") ? elt.querySelector("[data-busy]") : elt.matches("[data-busy]") ? elt : null);
+const markBusy = (elt) => {
+  const button = busyButton(elt);
+  if (!button) return;
+  button.dataset.idle = button.textContent;
+  button.textContent = button.dataset.busy;
+};
+const markIdle = (button) => {
+  button.textContent = button.dataset.idle;
+  delete button.dataset.idle;
+};
 const rowOf = (elt) => elt.closest("#rows > tr[id]");
 const clearStrip = (row) => { if (row.nextElementSibling?.matches("tr.strip")) row.nextElementSibling.remove(); };
 // A strip under a row holds its delete confirmation or its error.
@@ -68,14 +77,13 @@ const showError = (elt, text, field) => {
   if ($("#login-error")) {
     $("#login-error").textContent = text;
     if (field === "password") $("#password").setAttribute("aria-invalid", "true");
-  } else if ($("#list-error")) $("#list-error").textContent = text;
+  } else $("#list-error").textContent = text;
 };
 
-// Bookkeeping follows each XHR rather than htmx events: a row's reply replaces the row, and events
-// from replaced elements never reach the document.
-let listXhr = null;
-const abortList = () => { if (listXhr) htmx.trigger("#tokens", "htmx:abort"); };
+const abortList = () => htmx.trigger("#tokens", "htmx:abort");
 // One edit per row at a time; later ones wait here and go out by row id once the row's reply lands.
+// Bookkeeping follows each XHR, not htmx events: a row's reply replaces the row, and events from
+// replaced elements never reach the document.
 const waiting = new Map();
 const send = (id, [verb, path, values]) => {
   const row = document.getElementById(id);
@@ -94,23 +102,18 @@ document.addEventListener("click", (e) => {
 document.addEventListener("htmx:confirm", (e) => {
   const elt = e.detail.elt;
   // A button whose request is still pending ignores further clicks.
-  if (elt.dataset.idle) return void e.preventDefault();
+  if (busyButton(elt)?.dataset.idle) return void e.preventDefault();
   const row = rowOf(elt);
   // send() issues from the row itself, so its queued edit goes straight out.
   if (row && row !== elt && waiting.has(row.id) && !e.detail.question) {
     e.preventDefault();
-    const values = elt.matches("input") ? { expiresAt: elt.value } : JSON.parse(elt.getAttribute("hx-vals") || "{}");
+    const values = elt.matches("input") ? { expiresAt: elt.value } : JSON.parse(elt.getAttribute("hx-vals"));
     waiting.get(row.id).push([e.detail.verb, e.detail.path, values]);
-    const button = busyButton(elt);
-    if (button) {
-      button.dataset.idle = button.textContent;
-      button.textContent = button.dataset.busy;
-    }
+    markBusy(elt);
     return;
   }
   if (!e.detail.question) return;
   e.preventDefault();
-  abortList();
   const id = row.id;
   const request = ["delete", e.detail.path, {}];
   const tr = strip(row, "confirm", e.detail.question + " This can't be undone.", [
@@ -124,7 +127,6 @@ document.addEventListener("htmx:confirm", (e) => {
   tr.querySelector("button").focus();
 });
 
-// Date fields hold local dates; the server stores UTC.
 document.addEventListener("htmx:configRequest", (e) => {
   const p = e.detail.parameters;
   if (p.expiresIn !== undefined) {
@@ -142,11 +144,7 @@ document.addEventListener("htmx:configRequest", (e) => {
 
 document.addEventListener("htmx:beforeRequest", (e) => {
   const { elt, xhr, requestConfig } = e.detail;
-  const button = busyButton(elt);
-  if (button) {
-    button.dataset.idle = button.textContent;
-    button.textContent = button.dataset.busy;
-  }
+  markBusy(elt);
   const row = rowOf(elt);
   if (row) {
     const id = row.id;
@@ -159,48 +157,34 @@ document.addEventListener("htmx:beforeRequest", (e) => {
       const next = ok && waiting.get(id)?.shift();
       if (next && document.getElementById(id)) return send(id, next);
       waiting.delete(id);
-      for (const b of document.getElementById(id)?.querySelectorAll("[data-idle]") ?? []) {
-        b.textContent = b.dataset.idle;
-        delete b.dataset.idle;
-      }
+      for (const b of document.getElementById(id)?.querySelectorAll("[data-idle]") ?? []) markIdle(b);
     });
   }
-  if (elt.matches("#tokens")) {
-    listXhr = xhr;
-    xhr.addEventListener("loadend", () => { if (listXhr === xhr) listXhr = null; });
-  }
-  if (elt.matches("#add")) {
-    $("#add-error").textContent = "";
+  if (elt.matches("form")) {
+    elt.querySelector(".err").textContent = "";
     for (const field of elt.querySelectorAll("[aria-invalid]")) field.removeAttribute("aria-invalid");
   }
 });
 document.addEventListener("htmx:beforeSwap", (e) => {
   if (e.detail.target.id !== "created" || e.detail.xhr.status !== 200) return;
   const doc = new DOMParser().parseFromString(e.detail.serverResponse, "text/html");
-  const tr = doc.querySelector("template")?.content.querySelector("tr[id]");
-  if (!tr) return;
-  // A refresh may have shown the new token already; drop that copy so the row isn't doubled.
-  const shown = document.getElementById(tr.id);
-  if (shown) {
-    clearStrip(shown);
-    shown.remove();
-  }
+  const tr = doc.querySelector("template").content.querySelector("tr[id]");
+  if (document.getElementById(tr.id)) return;
   tr.classList.remove("new");
   fresh.set(tr.id, { html: tr.outerHTML, at: Date.now() });
+});
+// A refresh may already show the new token, perhaps edited since; that copy stays.
+document.addEventListener("htmx:oobBeforeSwap", (e) => {
+  const tr = e.detail.fragment.querySelector("tr[id]");
+  if (tr && document.getElementById(tr.id)) e.detail.shouldSwap = false;
 });
 document.addEventListener("htmx:afterRequest", (e) => {
   const elt = e.detail.elt;
   const button = busyButton(elt);
-  if (button?.dataset.idle) {
-    button.textContent = button.dataset.idle;
-    delete button.dataset.idle;
-  }
+  if (button?.dataset.idle) markIdle(button);
   if (!e.detail.successful) return;
-  if (elt.matches("#add")) {
-    elt.reset();
-    $("#expiresOn").disabled = true;
-  }
-  if (elt.matches("#tokens") && $("#list-error")) $("#list-error").textContent = "";
+  if (elt.matches("#add")) elt.reset();
+  if (elt.matches("#tokens")) $("#list-error").textContent = "";
 });
 document.addEventListener("htmx:responseError", (e) => {
   const x = e.detail.xhr;
@@ -241,7 +225,7 @@ document.addEventListener("htmx:afterSettle", (e) => {
 const say = (button, text) => {
   button.textContent = text;
   button.classList.toggle("copied", text === "Copied");
-  live(text);
+  $("#live").textContent = text;
   clearTimeout(button.timer);
   button.timer = setTimeout(() => {
     button.textContent = "Copy";
@@ -274,16 +258,10 @@ document.addEventListener("focusout", (e) => {
   const t = e.target;
   if (!t.matches("#rows input.editing")) return;
   if (t.validity.badInput) strip(rowOf(t), "error", "Expiry unchanged: finish the date, or clear it to remove the expiry.");
-  else if (t.value !== t.dataset.prefill) {
-    abortList();
-    htmx.trigger(t, "commit");
-  }
+  else if (t.value !== t.dataset.prefill) htmx.trigger(t, "commit");
   t.classList.remove("editing");
   t.hidden = true;
   t.previousElementSibling.hidden = false;
-});
-document.addEventListener("change", (e) => {
-  if (e.target.id === "expires") $("#expiresOn").disabled = e.target.value !== "date";
 });
 document.addEventListener("input", (e) => {
   const field = e.target.closest("[aria-invalid]");

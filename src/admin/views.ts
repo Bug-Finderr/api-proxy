@@ -18,8 +18,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 ui-sans-serif
 h1{font-size:20px;font-weight:600;margin:0 0 20px}
 .bar h1{margin:0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:0 20px 20px;margin:0 0 18px}
-h2{font-size:15px;font-weight:600;margin:0 0 14px}
-.card>h2{margin:0 -20px 18px;padding:12px 20px;background:#1c1c26;border-bottom:1px solid var(--line);border-radius:11px 11px 0 0}
+.card>h2{font-size:15px;font-weight:600;margin:0 -20px 18px;padding:12px 20px;background:#1c1c26;border-bottom:1px solid var(--line);border-radius:11px 11px 0 0}
 label{display:block;font-size:13px;color:var(--q);margin:0 0 6px}
 input,select{height:var(--h);width:100%;background:var(--field);border:1px solid var(--edge);border-radius:8px;color:var(--ink);padding:0 10px;font:inherit}
 input::placeholder{color:#8a8a96}
@@ -102,7 +101,7 @@ table,tbody,tr.empty,tr.strip,tr.empty td,tr.strip td{display:block}
 #rows>tr:nth-child(even of [id]){background:#18181f}
 #rows>tr[id]>td{border:0;padding:0;background:none}
 #rows>tr:nth-child(1 of [id]),tr.empty td{border-top:0}
-#rows>tr[id]>td.name{grid-row:1;width:auto;padding:12px 0;cursor:pointer}
+#rows>tr[id]>td.name{grid-row:1;padding:12px 0;cursor:pointer}
 .last4{display:none}
 tr.open .label{display:block}
 tr.open .last4{display:inline}
@@ -281,7 +280,7 @@ export const createdNotice = (token: string, row: TokenRow, origin: string) => {
               origin + path,
               `${client} base URL`,
               false,
-              // A long URL wraps only before a slash in its path.
+              // A long URL breaks before a slash in its path when it can.
               html`${origin}${path.split("/").map((part, i) => (i ? html`<wbr />/${part}` : part))}`,
             )}
           </div>`,
@@ -345,7 +344,7 @@ const addForm = (providers: Provider[]) =>
             <option value="90">In 90 days</option>
             <option value="date">On a date</option>
           </select>
-          <input type="date" id="expiresOn" name="expiresOn" aria-label="Expiry date" disabled />
+          <input type="date" id="expiresOn" name="expiresOn" aria-label="Expiry date" />
         </div>
       </div>
     </div>
