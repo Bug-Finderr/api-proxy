@@ -139,7 +139,9 @@ export class TokenWriter extends DurableObject<Env> {
   remove(hash: string): Promise<void> {
     return this.run(async () => {
       // KV first: if it throws, nothing is tombstoned and a retry starts clean.
-      await Promise.all([kvWrite(() => this.env.TOKENS.delete(hash)), this.env.TOKENS.delete(luKey(hash))]);
+      // In turn, so a failed stamp delete can't leave a retrying token delete running after the job ends.
+      await kvWrite(() => this.env.TOKENS.delete(hash));
+      await kvWrite(() => this.env.TOKENS.delete(luKey(hash)));
       await this.ctx.storage.delete("meta");
       await this.ctx.storage.put("deleted", true);
     });
