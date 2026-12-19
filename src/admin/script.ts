@@ -140,8 +140,9 @@ document.addEventListener("htmx:configRequest", (e) => {
 
 document.addEventListener("htmx:beforeRequest", (e) => {
   const { elt, xhr, requestConfig } = e.detail;
-  markBusy(elt);
   const row = rowOf(elt);
+  // A queued delete goes out from the row itself, so its button is marked here.
+  markBusy(elt === row && requestConfig.verb === "delete" ? row.querySelector("[hx-delete]") : elt);
   if (row) {
     const id = row.id;
     clearStrip(row);
