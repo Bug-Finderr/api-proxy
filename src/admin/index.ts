@@ -51,12 +51,12 @@ app.post("/login", async (c) => {
   try {
     const ip = c.req.header("cf-connecting-ip") || "unknown";
     if (!(await c.env.LOGIN_LIMITER.limit({ key: `login:${ip}` })).success)
-      return c.text("too many login attempts", 429, { "retry-after": "60" });
+      return c.text("Too many attempts. Wait a minute, then try again.", 429, { "retry-after": "60" });
   } catch {}
   const password = field(await c.req.formData(), "password");
   if (!c.env.ADMIN_SECRET || !(await timingSafeEqual(password, c.env.ADMIN_SECRET))) {
     console.warn("admin login failed");
-    return c.text("invalid password", 401);
+    return c.text("Wrong password.", 401, { "x-field": "password" });
   }
   // The signed issue time lets the server enforce the 24-hour expiry.
   await setSignedCookie(c, COOKIE, String(Math.floor(Date.now() / 1000)), c.env.ADMIN_SECRET, {
@@ -86,17 +86,21 @@ app.get("/logout", (c) => {
 app.get("/api/tokens", async (c) => c.html(tokenTable(await listTokens(c.env.TOKENS))));
 
 app.post("/api/tokens", async (c) => {
+  // x-field names the form field at fault, so the page can mark it.
+  const refuse = (at: string, text: string, status: 400 | 409 = 400) => c.text(text, status, { "x-field": at });
   const fd = await c.req.formData();
   const label = field(fd, "label").trim();
-  if (!label) return c.text("label is required", 400);
+  if (!label) return refuse("label", "Add a label.");
   const providers = fd.getAll("providers").filter((p): p is Provider => typeof p === "string" && isProvider(p));
-  if (!providers.length) return c.text("pick at least one provider", 400);
+  if (!providers.length) return refuse("providers", "Pick at least one provider.");
   const custom = field(fd, "token").trim();
-  if (custom && custom.length < 12) return c.text("custom token too short (min 12 chars)", 400);
+  if (custom && custom.length < 12) return refuse("token", "Custom tokens need 12 or more characters.");
   if (custom && (await c.env.TOKENS.get(await sha256hex(custom))))
-    return c.text("token already exists - delete it first", 409);
+    return refuse("token", "That token already exists. Enter another, or leave it blank to generate one.", 409);
+  if (field(fd, "expiresIn") && !field(fd, "expiresAt"))
+    return refuse("expiry", "Reload the page, then add the token again.");
   const expiresAt = parseExpiry(field(fd, "expiresAt"));
-  if (expiresAt === null) return c.text("invalid expiry", 400);
+  if (expiresAt === null) return refuse("expiry", "That expiry date isn't valid.");
 
   const { token, hash, meta } = await mintToken({ label, providers, token: custom || undefined, expiresAt });
   // Creating through the writer seeds its merge base, so a first edit never depends on a KV read.
@@ -107,32 +111,32 @@ app.post("/api/tokens", async (c) => {
 
 app.put("/api/tokens/:hash", async (c) => {
   const hash = c.req.param("hash");
-  if (!/^[0-9a-f]{64}$/.test(hash)) return c.text("bad token id", 400);
+  if (!/^[0-9a-f]{64}$/.test(hash)) return c.text("That token id isn't valid.", 400);
   const fd = await c.req.formData();
   const patch: TokenPatch = {};
   if (fd.has("status")) {
     const status = field(fd, "status");
-    if (status !== "active" && status !== "disabled") return c.text("bad status", 400);
+    if (status !== "active" && status !== "disabled") return c.text("That status isn't valid.", 400);
     patch.status = status;
   }
   if (fd.has("expiresAt")) {
     const expiresAt = parseExpiry(field(fd, "expiresAt"));
-    if (expiresAt === null) return c.text("invalid expiry", 400);
+    if (expiresAt === null) return c.text("That expiry date isn't valid.", 400);
     patch.expiresAt = expiresAt; // undefined clears it
   }
-  if (!Object.keys(patch).length) return c.text("nothing to update", 400);
+  if (!Object.keys(patch).length) return c.text("Nothing to change.", 400);
   // lastUsed is cosmetic: read it alongside and never fail a committed patch over it.
   const [meta, lastUsed] = await Promise.all([
     c.env.TOKEN_WRITER.getByName(hash).patch(hash, patch),
     c.env.TOKENS.get(luKey(hash)).catch(() => null),
   ]);
-  if (!meta) return c.text("not found", 404);
+  if (!meta) return c.text("That token no longer exists.", 404);
   return c.html(tokenRow({ hash, ...meta, lastUsed: lastUsed ?? undefined }));
 });
 
 app.delete("/api/tokens/:hash", async (c) => {
   const hash = c.req.param("hash");
-  if (!/^[0-9a-f]{64}$/.test(hash)) return c.text("bad token id", 400);
+  if (!/^[0-9a-f]{64}$/.test(hash)) return c.text("That token id isn't valid.", 400);
   await c.env.TOKEN_WRITER.getByName(hash).remove(hash);
   return c.body(null);
 });

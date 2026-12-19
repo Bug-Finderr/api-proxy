@@ -103,7 +103,7 @@ describe("creating tokens", () => {
 
   it("shows a generated token once, with base URLs per client and the new row", async () => {
     const body = await (await create({ providers: ["openrouter"] })).text();
-    expect(body).toMatch(/<code class="mono copy">ptk_[\w-]{32}<\/code>/);
+    expect(body).toMatch(/<code class="mono">ptk_[\w-]{32}<\/code\s*>/);
     expect(body).toContain("https://proxy.example/api/v1");
     expect(body).toContain('hx-swap-oob="afterbegin:#rows"');
   });
@@ -114,6 +114,7 @@ describe("creating tokens", () => {
     { name: "a short custom token", data: { token: "tiny" }, status: 400 },
     { name: "an unparseable expiry", data: { expiresAt: "not-a-date" }, status: 400 },
     { name: "an expiry without an offset", data: { expiresAt: "2030-01-01T00:00" }, status: 400 },
+    { name: "an expiry preset the page never resolved", data: { expiresIn: "7" }, status: 400 },
   ])("400s $name", async ({ data, status }) => {
     expect((await create({ token: "refused-token", ...data })).status).toBe(status);
     expect(await validate("refused-token")).toBeNull();
@@ -141,7 +142,7 @@ describe("editing tokens", () => {
     await create({ token: "edit-token-2" });
     await env.TOKENS.put(`${await sha256hex("edit-token-2")}:lu`, "2026-07-01T00:00:00.000Z");
     const row = await (await update("edit-token-2", { expiresAt: "2020-01-01T00:00:00.000Z" })).text();
-    expect(row).toContain('class="edit danger"');
+    expect(row).toContain('class="state expired"');
     expect(row).toContain('datetime="2026-07-01T00:00:00.000Z"');
     expect(await validate("edit-token-2")).toBe("expired");
     await update("edit-token-2", { expiresAt: "" });
