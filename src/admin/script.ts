@@ -206,6 +206,8 @@ document.addEventListener("htmx:afterSettle", (e) => {
       if (Date.now() - f.at > 90000) fresh.delete(id);
       else if (!row) {
         rows.insertAdjacentHTML("afterbegin", f.html);
+        // The copy may hold a busy label from a request that went out before it settled.
+        for (const b of rows.firstElementChild.querySelectorAll("[data-idle]")) markIdle(b);
         htmx.process(rows.firstElementChild);
       } else if (e.target === row) f.html = row.outerHTML; // only the server's copy, never an open editor
     }
