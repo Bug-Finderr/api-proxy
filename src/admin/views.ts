@@ -75,11 +75,13 @@ tr.off .label{color:var(--q)}
 .state.expired{background:var(--red-bg);color:var(--red)}
 td.exp,td.used{white-space:nowrap;color:var(--soft)}
 td.exp{width:164px}
+/* Touch inputs are 16px, so the date field needs more; this stays above the narrow layout's width:auto. */
+@media (pointer:coarse){td.exp{width:180px}}
 button.when{gap:6px;padding:0;background:none;border:0;color:inherit;font-weight:400}
 button.when svg{width:13px;height:13px;color:var(--q)}
 button.when:hover,button.when:hover svg{color:var(--ink)}
 /* Room for the date field and the busy labels, so no column moves while a row is edited. */
-td.act{width:196px;text-align:right;white-space:nowrap}
+td.act{width:198px;text-align:right;white-space:nowrap}
 td.act button+button{margin-left:6px}
 td.act .ghost{min-width:76px}
 td.more{display:none}
@@ -99,7 +101,7 @@ thead{display:none}
 table,tbody,tr.empty,tr.strip,tr.empty td,tr.strip td{display:block}
 #rows>tr[id]{display:grid;grid-template-columns:minmax(0,1fr) 76px 28px;align-items:center;column-gap:10px;padding:0 10px;border-top:1px solid var(--line)}
 #rows>tr:nth-child(even of [id]){background:#18181f}
-#rows>tr[id]>td{border:0;padding:0;background:none}
+#rows>tr[id]>td{border:0;padding:0}
 #rows>tr:nth-child(1 of [id]),tr.empty td{border-top:0}
 #rows>tr[id]>td.name{grid-row:1;padding:12px 0;cursor:pointer}
 .last4{display:none}
@@ -127,7 +129,7 @@ td.act button{flex:0 1 160px}
 .signin input,.signin button{height:44px}
 .signin button{width:100%;margin-top:14px}
 .note{margin:0;color:var(--soft)}
-@media (max-width:600px){.fields{grid-template-columns:minmax(0,1fr)}.checks{display:grid;grid-template-columns:1fr 1fr;width:100%}.foot,.foot button{width:100%}}
+@media (max-width:600px){.fields{grid-template-columns:minmax(0,1fr)}.checks{display:grid;grid-template-columns:1fr 1fr;width:100%}.foot button{width:100%}}
 @media (pointer:coarse){:root{--h:44px}input,select{font-size:16px}}
 @media (prefers-reduced-motion:reduce){#rows>tr.new>td{animation:none}button.more svg{transition:none}}
 `;

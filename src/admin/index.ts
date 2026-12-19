@@ -97,8 +97,7 @@ app.post("/api/tokens", async (c) => {
   if (custom && custom.length < 12) return refuse("token", "Custom tokens need 12 or more characters.");
   if (custom && (await c.env.TOKENS.get(await sha256hex(custom))))
     return refuse("token", "That token already exists. Enter another, or leave it blank to generate one.", 409);
-  if (field(fd, "expiresIn") && !field(fd, "expiresAt"))
-    return refuse("expiry", "Reload the page, then add the token again.");
+  if (field(fd, "expiresIn")) return refuse("expiry", "Reload the page, then add the token again.");
   const expiresAt = parseExpiry(field(fd, "expiresAt"));
   if (expiresAt === null) return refuse("expiry", "That expiry date isn't valid.");
 

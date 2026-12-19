@@ -24,7 +24,6 @@ describe("touchLastUsed", () => {
   });
 });
 
-// Two quick edits to one token make KV refuse the second write for a second.
 describe("kvWrite", () => {
   it("retries a write KV refused for coming too soon", async () => {
     const write = vi

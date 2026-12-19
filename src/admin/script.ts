@@ -4,7 +4,6 @@ const $ = (selector) => document.querySelector(selector);
 const pad = (n) => String(n).padStart(2, "0");
 const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
 const ymd = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
-// An expiry date ends at 23:59 local time; the server stores UTC.
 const endOfDay = (date) => {
   const [y, m, d] = date.split("-").map(Number);
   return new Date(y, m - 1, d, 23, 59).toISOString();
@@ -33,7 +32,6 @@ const markIdle = (button) => {
 };
 const rowOf = (elt) => elt.closest("#rows > tr[id]");
 const clearStrip = (row) => { if (row.nextElementSibling?.matches("tr.strip")) row.nextElementSibling.remove(); };
-// A strip under a row holds its delete confirmation or its error.
 const strip = (row, kind, text, actions = []) => {
   clearStrip(row);
   const tr = document.createElement("tr");
@@ -60,7 +58,6 @@ const strip = (row, kind, text, actions = []) => {
   return tr;
 };
 const FIELDS = { label: "#label", token: "#token", providers: ".checks", expiry: "#expiresOn" };
-// Errors land next to their cause: the failed row, the add form, sign-in or the token list.
 const showError = (elt, text, field) => {
   const row = rowOf(elt);
   if (row) return void strip(row, "error", text);
@@ -81,9 +78,8 @@ const showError = (elt, text, field) => {
 };
 
 const abortList = () => htmx.trigger("#tokens", "htmx:abort");
-// One edit per row at a time; later ones wait here and go out by row id once the row's reply lands.
-// Bookkeeping follows each XHR, not htmx events: a row's reply replaces the row, and events from
-// replaced elements never reach the document.
+// One edit per row at a time; later ones wait here by row id. Bookkeeping follows each XHR, not
+// htmx events, because events from a replaced row never reach the document.
 const waiting = new Map();
 const send = (id, [verb, path, values]) => {
   const row = document.getElementById(id);
@@ -101,9 +97,9 @@ document.addEventListener("click", (e) => {
 }, true);
 document.addEventListener("htmx:confirm", (e) => {
   const elt = e.detail.elt;
-  // A button whose request is still pending ignores further clicks.
-  if (busyButton(elt)?.dataset.idle) return void e.preventDefault();
   const row = rowOf(elt);
+  // A button whose request is still pending ignores further clicks, and so does a row being deleted.
+  if (busyButton(elt)?.dataset.idle || row?.querySelector(".danger[data-idle]")) return void e.preventDefault();
   // send() issues from the row itself, so its queued edit goes straight out.
   if (row && row !== elt && waiting.has(row.id) && !e.detail.question) {
     e.preventDefault();
@@ -117,7 +113,7 @@ document.addEventListener("htmx:confirm", (e) => {
   const id = row.id;
   const request = ["delete", e.detail.path, {}];
   const tr = strip(row, "confirm", e.detail.question + " This can't be undone.", [
-    ["Keep", "ghost", () => document.getElementById(id)?.querySelector(".danger")?.focus()],
+    ["Keep", "ghost", () => document.getElementById(id)?.querySelector(".danger").focus()],
     ["Delete", "danger", () => {
       if (waiting.has(id)) waiting.get(id).push(request);
       else if (elt.isConnected) e.detail.issueRequest(true);
@@ -176,7 +172,7 @@ document.addEventListener("htmx:beforeSwap", (e) => {
 // A refresh may already show the new token, perhaps edited since; that copy stays.
 document.addEventListener("htmx:oobBeforeSwap", (e) => {
   const tr = e.detail.fragment.querySelector("tr[id]");
-  if (tr && document.getElementById(tr.id)) e.detail.shouldSwap = false;
+  if (document.getElementById(tr.id)) e.detail.shouldSwap = false;
 });
 document.addEventListener("htmx:afterRequest", (e) => {
   const elt = e.detail.elt;
@@ -237,8 +233,7 @@ document.addEventListener("click", (e) => {
   if (copy) navigator.clipboard.writeText(copy.dataset.copy).then(() => say(copy, "Copied"), () => say(copy, "Copy failed"));
   if (e.target.closest("[data-done]")) $("#created").replaceChildren();
   // On narrow screens each row is one line that opens in place.
-  const toggle = e.target.closest("button.more, #rows td.name");
-  const row = toggle && toggle.closest("tr");
+  const row = e.target.closest("button.more, #rows td.name")?.closest("tr");
   if (row && getComputedStyle(row.querySelector("td.more")).display !== "none") setOpen(row, !row.classList.contains("open"));
   const when = e.target.closest("button.when");
   // The row's pending reply would replace an editor opened now, losing the date.
@@ -253,7 +248,6 @@ document.addEventListener("click", (e) => {
   input.offsetWidth; // lay the input out so the picker anchors to it
   try { input.showPicker(); } catch {}
 });
-// An expiry edit saves when the field loses focus, and only a complete, changed date.
 document.addEventListener("focusout", (e) => {
   const t = e.target;
   if (!t.matches("#rows input.editing")) return;
@@ -264,8 +258,7 @@ document.addEventListener("focusout", (e) => {
   t.previousElementSibling.hidden = false;
 });
 document.addEventListener("input", (e) => {
-  const field = e.target.closest("[aria-invalid]");
-  if (field) field.removeAttribute("aria-invalid");
+  e.target.closest("[aria-invalid]")?.removeAttribute("aria-invalid");
 });
 
 setInterval(() => {
